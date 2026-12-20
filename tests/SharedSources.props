@@ -1,0 +1,23 @@
+<Project>
+  <!--
+    Fuentes de producción compartidas por la suite de pruebas y los benchmarks: se compilan los
+    mismos .cs que el proyecto Godot (no una copia). Excluye todo lo que depende de GodotSharp.
+  -->
+  <PropertyGroup>
+    <Src>$(MSBuildThisFileDirectory)../src/</Src>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="$(Src)Core/**/*.cs" LinkBase="Src/Core" />
+    <Compile Include="$(Src)Utils/**/*.cs" LinkBase="Src/Utils" />
+    <Compile Include="$(Src)Storage/**/*.cs" LinkBase="Src/Storage" />
+    <Compile Include="$(Src)Metadata/**/*.cs" Exclude="$(Src)Metadata/Artwork/ArtworkEditor.cs;$(Src)Metadata/Artwork/ArtworkTextureCache.cs" LinkBase="Src/Metadata" />
+    <Compile Include="$(Src)Audio/Decoding/**/*.cs" Exclude="$(Src)Audio/Decoding/NativeStreamFactory.cs" LinkBase="Src/Audio/Decoding" />
+    <Compile Include="$(Src)Audio/Engine/PlaybackQueue.cs;$(Src)Audio/Engine/PlaybackController.cs" LinkBase="Src/Audio/Engine" />
+    <Compile Include="$(Src)Platform/Abstractions/PlatformDetector.cs;$(Src)Platform/Desktop/DesktopStorageVolumeProvider.cs;$(Src)Platform/Desktop/DesktopStoragePermissionService.cs" LinkBase="Src/Platform" />
+    <Compile Include="$(Src)UI/Theming/ColorMath.cs;$(Src)UI/Theming/DominantColorExtractor.cs;$(Src)UI/Theming/ThemePalettes.cs" LinkBase="Src/UI" />
+    <Compile Include="$(Src)UI/Layout/LayoutResolver.cs;$(Src)UI/Layout/OrientationDecider.cs" LinkBase="Src/UI" />
+    <Compile Include="$(Src)UI/Virtualization/VirtualListMath.cs;$(Src)UI/Gestures/GestureMath.cs;$(Src)UI/Data/SessionStore.cs" LinkBase="Src/UI" />
+  </ItemGroup>
+
+</Project>

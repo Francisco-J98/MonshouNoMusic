@@ -1,0 +1,350 @@
+# Monshou No Music — Manual técnico
+
+**Versión 1.0.6** · Godot 4.8 .NET · C# 14 / .NET 10 LTS · renderer Compatibility (`gl_compatibility`)
+· Windows, Linux, macOS y Android 7+ (API 24–36)
+
+Este manual es la referencia única para compilar, probar, exportar, mantener y ampliar el
+reproductor. El detalle de diseño de cada subsistema está en los documentos de fase, que se
+enlazan en cada sección:
+[F1](FASE_1_ARQUITECTURA.md) · [F2](FASE_2_AUDIO_Y_PLATFORM.md) · [F3](FASE_3_METADATOS_Y_PLAYLISTS.md) ·
+[F4](FASE_4_UI_UX.md) · [F5](FASE_5_PRODUCCION.md).
+
+---
+
+## 1. Visión general
+
+Reproductor de música **100 % offline**:
+
+- biblioteca SQLite con más de 50 000 pistas, búsqueda FTS5 instantánea y varias carpetas (memoria interna, SD, USB, rutas propias);
+- reproducción gapless y crossfade, EQ de 10 bandas, ReplayGain y espectro FFT;
+- MP3, Ogg y WAV con los decodificadores nativos de Godot; FLAC con un decodificador propio en C#;
+- edición atómica de tags y carátulas, letras `.lrc`;
+- playlists manuales, inteligentes y `.m3u8`;
+- renombrar, mover y borrar ficheros con permisos reales, incluido Scoped Storage en Android 11+;
+- segundo plano y pantalla de bloqueo en Android (servicio en primer plano + MediaSession) y teclas multimedia y bandeja en escritorio;
+- UI adaptativa (vertical, apaisada, coche, multipanel) con temas dinámicos y rotación por sensores.
+
+| Capa | Ficheros C# | Líneas | Responsabilidad |
+|---|---:|---:|---|
+| `Core/` | 53 | 3 677 | Dominio, contratos, primitivas Zero-GC, eventos, logger, `Result` |
+| `Utils/` | 15 | 1 560 | Texto, rutas, IO atómica, hashing, numérica SIMD |
+| `Audio/` | 20 | 4 353 | Motor (voces, bombeo, transiciones), decodificación, DSP |
+| `Storage/` | 9 | 3 277 | SQLite, escáner, ficheros, playlists, ajustes |
+| `Metadata/` | 28 | 5 627 | Lectura y escritura de tags, carátulas, letras |
+| `Platform/` | 18 | 2 491 | Android (puente al plugin Kotlin), escritorio, servicios de Godot |
+| `UI/` | 62 | 12 557 | Shell, vistas, lista virtualizada, temas, gestos, layouts, diagnóstico |
+| `App/` | 1 | 442 | Composition root (`AppBootstrap`, autoload) |
+| Plugin Android (Kotlin) | — | 1 147 | Servicio, MediaSession, AudioFocus, MediaStore |
+| Pruebas y benchmarks | — | 3 603 | §7 |
+
+---
+
+## 2. Arquitectura
+
+### 2.1 Reglas de dependencia
+
+```
+UI ──► Audio, Storage, Metadata, Platform ──► Core ◄── Utils
+```
+
+- `Core` y `Utils` **no referencian Godot**. Storage, Metadata (salvo el editor y la caché de
+  texturas) y la decodificación tampoco. Por eso más de la mitad del código se prueba con
+  `dotnet test` sin motor.
+- Los contratos viven en `Core/Contracts`. Las implementaciones se registran en
+  `ServiceRegistry` desde `App/AppBootstrap.cs`, el único sitio que conoce todas las capas.
+- Comunicación entre capas: `AppEventHub`. Usa canales `EventChannel<T>` con eventos `struct` y
+  oyentes `IEventListener<T>` (sin delegados ni boxing). La versión `DeferredEventChannel<T>` lleva
+  los eventos de otros hilos al hilo principal en `_Process`.
+
+### 2.2 Hilos
+
+| Hilo | Propietario | Trabajo |
+|---|---|---|
+| Principal de Godot | Motor | UI, `_Process`, despacho de eventos diferidos, `Tick` del motor |
+| `MonshouNoMusic.AudioPump` | `AudioEngine` | Cola de comandos, voces, fundidos, gapless y crossfade. **Sigue vivo con la app en segundo plano** |
+| `DecodeWorker` | Audio | Decodificación FLAC (unos 2 s por fuente en `RingBuffer<float>`) y remuestreo |
+| `MonshouNoMusic.Logger` | Logger | Formatea y escribe logs (productores sin asignaciones) |
+| Pool de .NET | Storage y Metadata | Escaneo (`Channel<T>`), SQLite, escritura de tags, carátulas |
+
+### 2.3 Flujo de reproducción
+
+```
+PlaybackController ──Play/PrepareNext──► AudioEngine (cola de comandos)
+        ▲                                   │ hilo de bombeo
+        │ OnTrackStarted / OnNextTrackRequested / OnTrackFailed
+        │                                   ▼
+        │        MP3/Ogg/WAV → AudioStreamPolyphonic (voces nativas)
+        │        FLAC → DecodeWorker → RingBuffer → AudioStreamGenerator
+        │                                   ▼
+        └── IMediaSessionBridge     Bus "Music": Amplify → EQ10 → Limiter → Spectrum → Master
+```
+
+- La pista siguiente se pide 30 s antes del final.
+- Si las dos pistas son FLAC de igual frecuencia, el gapless es exacto a la muestra; en el resto
+  de casos tiene la precisión de un bloque de mezcla.
+- Un fallo salta a la siguiente pista. Con 10 fallos seguidos, la reproducción se detiene.
+- AudioFocus:
+  - «puede atenuar»: volumen al 20 %;
+  - pérdida transitoria: pausa y reanuda al recuperar el foco;
+  - auriculares desconectados: pausa sin reanudar.
+
+Detalle en [F2 §3](FASE_2_AUDIO_Y_PLATFORM.md).
+
+### 2.4 Biblioteca
+
+1. **Escáner.** Un hilo enumera las carpetas y respeta `.nomedia`, sin seguir enlaces simbólicos.
+   N workers leen metadatos y los persisten en lotes de 256. El escaneo incremental compara
+   tamaño y fecha (`GetFileSignaturesAsync`). Una raíz inaccesible no poda la biblioteca.
+2. **SQLite** en modo WAL. Tiene índices por columna de orden y una tabla virtual FTS5 con
+   búsqueda por prefijo y entrada neutralizada. Las vistas paginan por ids (`QueryTrackIdsAsync`)
+   y cargan las filas visibles en lotes.
+3. **Operaciones de fichero.** `FileOperationService` valida, serializa con un semáforo, delega en
+   `IPlatformFileGateway` (escritorio: `File.Move` y la papelera; Android: MediaStore con
+   consentimiento), reubica el `.lrc` hermano y actualiza la BD.
+
+### 2.5 Metadatos
+
+`TagFileRewriter`:
+
+1. lee el original;
+2. genera el fichero nuevo en un temporal (FLAC, Vorbis, ID3v2.4 o RIFF INFO+ID3);
+3. lo **verifica releyéndolo**;
+4. confirma el cambio:
+   - en escritorio y almacenamiento propio, con `File.Replace` atómico;
+   - en Scoped Storage, sobrescribiendo con diario y copia de seguridad (`OverwriteJournal`). Al
+     arrancar, `RecoverInterruptedAsync` completa cualquier restauración pendiente.
+
+Detalle en [F3](FASE_3_METADATOS_Y_PLAYLISTS.md).
+
+### 2.6 UI
+
+- `MainShell` resuelve el layout (`LayoutResolver`: vertical, apaisado, coche o multipanel) y
+  reconstruye la navegación.
+- `ThemeService` aplica temas `Resource` (AMOLED `#000000`, Pizarra `#121212`, Claro) con acento
+  manual o tomado de la carátula (`DominantColorExtractor`, Zero-GC).
+- `VirtualList` recicla unas 15 filas para cualquier tamaño de lista.
+- `OrientationDecider` combina `DisplayServer.SensorOrientation` con `Input.GetGravity()`, con
+  histéresis.
+
+Detalle en [F4](FASE_4_UI_UX.md).
+
+---
+
+## 3. Datos en disco
+
+Todo vive en `OS.GetUserDataDir()`:
+
+| SO | Ruta |
+|---|---|
+| Linux | `~/.local/share/godot/app_userdata/Monshou No Music/` |
+| Windows | `%APPDATA%\Godot\app_userdata\Monshou No Music\` |
+| macOS | `~/Library/Application Support/Godot/app_userdata/Monshou No Music/` |
+| Android | almacenamiento interno de la app |
+
+| Fichero | Contenido | Robustez |
+|---|---|---|
+| `library.db` (+ `-wal`, `-shm`) | Biblioteca, carpetas, playlists, estadísticas | WAL, transacciones por lote, migraciones versionadas |
+| `settings.json` | Ajustes | Escritura atómica; si está corrupto (también con UTF-8 inválido) se aparta a `.corrupt` y se usan valores por defecto; valores acotados; máximo 1 MB |
+| `session.bin` | Cola, índice, posición, repetición y aleatorio | Binario con versión; si está truncado o es de otra versión se ignora |
+| `logs/` | Logs rotados | Tamaño máximo por fichero y número de ficheros acotados |
+| `lyrics/` | Letras privadas (cuando la carpeta de la pista no es escribible) | Escritura atómica |
+| `cache/artwork/`, `cache/tagwrite/` | Miniaturas de carátulas; temporales, diarios y copias de escritura de tags | Recuperación al arrancar; huérfanos eliminados |
+
+Si se borra la carpeta completa, la app vuelve al estado inicial: vuelve a escanear y no toca
+ninguna pista del usuario.
+
+---
+
+## 4. Entorno de desarrollo
+
+| Herramienta | Versión |
+|---|---|
+| Godot | **4.8 .NET** (`Godot_v4.8-stable_mono_*`) y plantillas `4.8.stable.mono` |
+| .NET SDK | 10.0.1xx |
+| NuGet | `Microsoft.Data.Sqlite` 10.0.16 (incluye `e_sqlite3` nativo para win/linux/osx/android), `Tmds.DBus.Protocol` 0.95.2 (MPRIS) |
+| Android (opcional) | SDK plataforma 36 + build-tools, JDK 17–21. Recompilar el plugin: AGP 8.13, compileSdk 36, minSdk 24 |
+
+```bash
+dotnet build                  # o abrir project.godot en el editor
+godot --path .                # ejecutar
+```
+
+Configuraciones del csproj:
+
+- `Debug` y `ExportDebug`;
+- `ExportRelease`: optimizado, sin PDB, define `MP_RELEASE`.
+
+`<WarningsAsErrors>nullable</WarningsAsErrors>` y `AnalysisLevel=latest-recommended`. El proyecto
+compila con **0 avisos**; mantenlo así, porque CI usa `-warnaserror`.
+
+---
+
+## 5. Reglas de código (obligatorias)
+
+1. **Zero-GC en hot-paths.** Afecta al bombeo de audio, `_Process`, espectro, progreso, scroll,
+   gestos y sensores. Prohibido:
+   - `new` de clases;
+   - LINQ;
+   - lambdas que capturan variables;
+   - boxing de `Variant`;
+   - concatenación o interpolación a `string`.
+
+   Usa en su lugar:
+   - `Span<T>`, `stackalloc` y `ArrayPool<T>`;
+   - `StringName` cacheados;
+   - `ValueStringBuilder` y `DurationLabelCache`;
+   - para logs, `Logger.Log(level, cat, $"...")`: el handler interpolado no asigna y no evalúa los argumentos si el nivel está filtrado.
+
+   Cualquier código nuevo en un hot-path debe tener su entrada en `tests/MonshouNoMusic.Benchmarks`.
+2. **APIs reales.** Verifica cada API de Godot contra `GodotSharp.dll` 4.8. Por ejemplo, dentro de
+   un `Control`, `LayoutMode` es la propiedad `int`; para el enum del dominio usa el alias
+   `AppLayout`.
+3. **Errores como valores.** Las operaciones de IO devuelven `Result`/`Result<T>` con `ErrorCode`.
+   Las excepciones de IO se capturan con `AtomicFile.IsIoException` y se traducen con `MapException`.
+4. **Escrituras atómicas** (`AtomicFile`) en cualquier fichero del usuario o de la app.
+5. **Entrada externa = no confiable.** Toda entrada externa (tags, `.lrc`, `.m3u8`, JSON, rutas) tiene
+   límite de tamaño, se sanea (`TextSanitizer`, `PathSanitizer`) y debe tener su prueba de fuzzing
+   en `tests/MonshouNoMusic.Tests/Security`.
+6. **Capas.** Nada de `using Godot` en `Core`, `Utils`, `Storage` ni en la lectura y escritura de
+   `Metadata`. Si un tipo nuevo necesita Godot, va en `Platform`, `UI` o en una implementación
+   concreta, y se excluye en `tests/SharedSources.props`.
+
+---
+
+## 6. Plataformas
+
+### 6.1 Android
+
+- **Plugin v2** en Kotlin:
+  - fuente en `android-plugin/`;
+  - AAR precompilados en `addons/MonshouNoMusicAndroid/bin/{debug,release}`;
+  - registro en el editor con `export_plugin.gd`, que también declara las dependencias Maven `androidx.media:media:1.7.0` y `androidx.core:core:1.17.0`.
+- Recompilar el plugin: `cd android-plugin && ./gradlew :plugin:assembleRelease :plugin:assembleDebug`.
+  Después copia los AAR a `addons/MonshouNoMusicAndroid/bin/`.
+- **Segundo plano:** `PlaybackService` en primer plano (`mediaPlayback`) con wake lock parcial y
+  `MediaSessionCompat`. El hilo de bombeo C# sigue funcionando cuando Godot pausa su bucle.
+  Funcionamiento detallado en [F2 §6.1](FASE_2_AUDIO_Y_PLATFORM.md).
+- **Permisos:** `READ_MEDIA_AUDIO` (13+), `READ_EXTERNAL_STORAGE` (≤ 12), `POST_NOTIFICATIONS`,
+  `FOREGROUND_SERVICE(_MEDIA_PLAYBACK)` y `WAKE_LOCK`. Renombrar, mover y borrar en Android 11+
+  usa `MediaStore.createWriteRequest/createDeleteRequest`, con el consentimiento del sistema.
+- **Exportación:** Gradle obligatorio. ABIs arm64-v8a y x86_64; el runtime .NET de Android no
+  tiene 32 bits.
+
+### 6.2 Escritorio
+
+- Windows: teclas multimedia globales (`RegisterHotKey`) y bandeja (`StatusIndicator`).
+- Linux: MPRIS por D-Bus. Sin bus de sesión, recurre a las teclas con la ventana enfocada.
+- macOS: teclas multimedia con la ventana enfocada.
+- Arrastrar carpetas a la ventana las añade a la biblioteca.
+- Borrar envía a la papelera del sistema.
+
+---
+
+## 7. Calidad
+
+| Comando | Qué valida |
+|---|---|
+| `dotnet test tests/MonshouNoMusic.Tests -c Release` | 216 pruebas: unitarias, integración, fuzzing y seguridad ([F5 §3–6](FASE_5_PRODUCCION.md)) |
+| `dotnet run -c Release --project tests/MonshouNoMusic.Benchmarks` | 23 hot-paths a 0 B/op. Código de salida 1 si alguno asigna |
+| `godot --headless --path . res://scenes/Diagnostics/AudioSmokeTest.tscn` | Motor de audio real con la biblioteca del usuario |
+| `godot --headless --path . res://scenes/Diagnostics/MetadataSmokeTest.tscn` | Carátulas, caché LRU y tags reales, solo sobre copias |
+| `godot --path . res://scenes/Diagnostics/UiSmokeTest.tscn` | 32 comprobaciones: layouts, secciones, temas, 200 000 filas a 0 B, entrada táctil sintética |
+| `godot --path . res://scenes/Diagnostics/UiClickTest.tscn` | 75 comprobaciones (incluye arrastre y toques táctiles, riel en apaisado, ancho y alto de páginas a 360 dp, abrir álbumes, modo coche en móviles y playlist inteligente) con clics reales sobre la app arrancada como en producción: servicios conectados, biblioteca, reproducir, temas, acento, modo coche, añadir carpeta, ecualizador, playlists |
+| `bash tests/Fixtures/generate_fixtures.sh` | Regenera las muestras (requiere `ffmpeg` y `flac`) |
+
+Las escenas de diagnóstico salen con código 0 si todo pasa y 1 si algo falla. Se excluyen de las
+exportaciones.
+
+---
+
+## 8. Exportación y publicación
+
+Presets en `export_presets.cfg`:
+
+- Windows Desktop;
+- Linux;
+- macOS (universal);
+- Android APK;
+- Android AAB.
+
+Comandos, firma y verificación en [F5 §8](FASE_5_PRODUCCION.md). En resumen:
+
+1. Sube la versión en `project.godot` (`config/version`) y en `MonshouNoMusic.csproj`
+   (`<Version>`). En Android, incrementa también `version/code` en los presets.
+2. `dotnet build -c ExportRelease` y luego `godot --headless --path . --import`.
+3. `godot --headless --path . --export-release "<preset>" <salida>`.
+4. Android release: keystore propio. Pasa las credenciales por el diálogo o con las variables
+   `GODOT_ANDROID_KEYSTORE_RELEASE_PATH`, `GODOT_ANDROID_KEYSTORE_RELEASE_USER` y
+   `GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD`. **Nunca las guardes en el preset ni en el repositorio.**
+5. CI: crea una etiqueta `vX.Y.Z` y el job `export` publica los cinco artefactos (ver los secretos
+   necesarios en F5 §9).
+
+---
+
+## 9. Resolución de problemas
+
+| Síntoma | Causa | Solución |
+|---|---|---|
+| `Failed to create an autoload, script 'res://src/App/AppBootstrap.cs' is not compiling` al abrir o exportar | El ensamblado no está compilado o está desactualizado | `dotnet build` antes de abrir o exportar en modo headless |
+| Exportación Android: «Gradle build required» o falta `android/build` | Plantilla de compilación no instalada | Editor → Proyecto → Instalar plantilla de compilación Android, o `--install-android-build-template` |
+| Exportación Android: SDK o JDK no encontrados | Ajustes del editor | Editor → Ajustes → Exportar → Android: `android_sdk_path` (con plataforma 36 y build-tools) y `java_sdk_path` (JDK 17–21) |
+| `ERROR: EditorSettings not instantiated yet … shutdown_adb_on_exit` al terminar una exportación headless | Aviso del editor durante el apagado | Ninguna: la exportación es correcta (código 0) |
+| La app no arranca y el log indica ajustes corruptos | `settings.json` dañado | Se aparta solo a `settings.json.corrupt`. Si persiste, bórralo |
+| Biblioteca vacía tras extraer la tarjeta SD | La carpeta es inaccesible, no se ha borrado | Las pistas se conservan. Al volver a montarla, el siguiente escaneo las reactiva |
+| Linux sin controles en el panel del sistema | No hay bus D-Bus de sesión | El log lo indica (`MPRIS disabled`). Las teclas siguen funcionando con la ventana enfocada |
+| macOS: «no se puede abrir porque no se puede verificar el desarrollador» | Build sin notarizar | Clic derecho → Abrir, o firmar y notarizar (F5 §8.2) |
+| Android: la música se corta al apagar la pantalla | Optimización de batería del fabricante | Ajustes → Batería → sin restricciones para Monshou No Music |
+
+Logs: `user://logs/`. En Android también por `adb logcat -s godot`. El nivel se ajusta en
+`AppBootstrap`; en release el mínimo es `Info`.
+
+---
+
+## 10. Cómo ampliar
+
+| Quiero… | Dónde |
+|---|---|
+| Un formato de audio nuevo | Decodificador en `Audio/Decoding` (`IAudioDecoder`) + registro en `AudioDecoderFactory` + lector en `Metadata/Reading` + escritor en `Metadata/Writing` + extensión en `AudioFormatSniffer.FromExtension` + muestras en `generate_fixtures.sh` + pruebas bit a bit y de fuzzing |
+| Una regla de lista inteligente | `SmartPlaylistQuery` (SQL **parametrizado**) + validación de operadores + prueba de inyección |
+| Una vista | `UI/Views` + escena `.tscn` + sección en `Navigation`. Usa `VirtualList` para listas y `NodeLifetime.FreeDetached` en `Predelete` |
+| Un ajuste | `AppSettings` (Core) + lectura **acotada** en `JsonSettingsStore.TryParse` + escritura + prueba de ida y vuelta y de valores fuera de rango |
+| Un comando de la plataforma | `MediaCommand` + `PlaybackController.OnEvent` + puente Android y escritorio |
+
+---
+
+## 11. Checklist de publicación (QA manual en dispositivos)
+
+Lo automatizado está en §7. Antes de publicar, en dispositivos reales:
+
+- [ ] Android gama baja (2–3 GB RAM) y tablet: abrir una biblioteca de 10 000+ pistas, hacer scroll rápido, buscar y rotar en modo automático y coche.
+- [ ] Android 11, 13 y 15: conceder y denegar permisos; renombrar, mover y borrar con el diálogo de consentimiento; editar tags de una pista de otra app.
+- [ ] Segundo plano 30 min con la pantalla apagada: controles en la notificación, pantalla de bloqueo, auriculares con cable y Bluetooth (AVRCP), llamada entrante (foco) y desconexión de auriculares.
+- [ ] Extraer la SD durante la reproducción y volver a insertarla.
+- [ ] Windows 10/11: teclas multimedia globales, bandeja, borrar a la papelera, arrastrar carpetas.
+- [ ] macOS (Apple Silicon e Intel): primera apertura, teclas con la ventana enfocada.
+- [ ] Linux (GNOME/KDE): MPRIS en el panel del sistema.
+- [ ] Gapless (álbum en directo FLAC) y crossfade de 6 s entre MP3 y FLAC.
+- [ ] Batería: 1 h de reproducción con la pantalla apagada. Comparar con el reproductor del sistema.
+
+> **Regla de arranque (1.0.1).** Ningún nodo de la escena principal debe resolver servicios del
+> `ServiceRegistry` en `_EnterTree`: el autoload `AppBootstrap` los registra en su `_Ready`, que se
+> ejecuta después de todos los `_EnterTree`. Hay que resolverlos en `_Ready` o más tarde.
+> `UiClickTest` falla si se incumple.
+
+> **Reglas táctiles (1.0.2).**
+> - Todo contenedor desplazable de la UI debe ser `TouchScrollContainer`, no `ScrollContainer`. Si no,
+>   en Android no se puede arrastrar empezando sobre un botón.
+> - Los sensores que use la app deben activarse en `project.godot` (`input_devices/sensors/*`): Godot 4.8
+>   los trae apagados.
+> - Para revisar layouts de móvil en escritorio: `godot --path . -- --mobile-preview=2.75`.
+> **Reglas de Android y vertical (1.0.4).**
+> - Ninguna biblioteca nativa de NuGet para `linux-*` debe acabar en el APK. El RID `android-*` cae a
+>   `linux-*` cuando el paquete no trae binario Android; `MonshouNoMusic.csproj` retira
+>   `libe_sqlite3.so` para que quede la del AAR. Tras exportar:
+>   `unzip -p app.apk lib/arm64-v8a/libe_sqlite3.so > s.so && readelf -d s.so` no debe mostrar `libc.so.6`.
+> - Anclar a pantalla completa siempre con `SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect)`, nunca con
+>   `SetAnchorsPreset`, que conserva márgenes calculados antes de tener tamaño y puede dejar el control
+>   con altura 0 (1.0.6).
+> - Un `Label` con texto variable (estados, errores, rutas) debe ajustar (`AutowrapMode`) o recortar
+>   (`TextOverrunBehavior` + `ClipText`). Si no, su ancho mínimo ensancha la página por encima de la
+>   pantalla. `UiClickTest` lo comprueba a 360 dp.

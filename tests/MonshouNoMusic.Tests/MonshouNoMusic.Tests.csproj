@@ -1,0 +1,43 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Suite de pruebas unitarias e integración (Fase 5) de todas las capas que no dependen del motor:
+    Core, Utils, Storage, Metadata, Audio (decodificación, cola, controlador), Platform (desktop puro)
+    y la lógica pura de UI. Compila los mismos .cs que el proyecto Godot (no una copia), por lo que
+    cualquier cambio en el código de producción se prueba directamente.
+    Las piezas que necesitan Godot se prueban dentro del motor: scenes/Diagnostics/*SmokeTest.tscn.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>14.0</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <RootNamespace>MonshouNoMusic.Tests</RootNamespace>
+    <NoWarn>$(NoWarn);CS1591;CS1573;CA1707;CA1515;CA2007</NoWarn>
+    <!-- Mismo GC que el juego: las mediciones Zero-GC son representativas. -->
+    <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
+    <TieredPGO>true</TieredPGO>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.13.0" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" />
+    <PackageReference Include="coverlet.collector" Version="10.1.1" />
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.16" />
+  </ItemGroup>
+
+  <Import Project="../SharedSources.props" />
+
+  <ItemGroup>
+    <None Include="../Fixtures/**/*" LinkBase="Fixtures" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+</Project>

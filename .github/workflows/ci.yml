@@ -1,0 +1,142 @@
+# Integración continua de Monshou No Music (Fase 5).
+#  · quality : pruebas unitarias/fuzzing/seguridad (xUnit) + benchmarks Zero-GC (falla si un hot-path asigna).
+#  · engine  : compila con Godot 4.8 .NET (0 avisos) y ejecuta las pruebas de humo dentro del motor.
+#  · export  : en etiquetas v*, exporta Windows, Linux, macOS, APK y AAB con export_presets.cfg.
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  GODOT_VERSION: "4.8"
+  GODOT_RELEASE: "4.8-stable"
+  DOTNET_NOLOGO: "1"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+
+jobs:
+  quality:
+    name: Pruebas y benchmarks (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Validado en Linux. Para ampliar a Windows/macOS: añadir windows-latest y macos-latest
+        # (las pruebas dependientes del sistema de ficheros ya se adaptan con OperatingSystem.Is*).
+        os: [ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - name: Pruebas unitarias, fuzzing y seguridad
+        run: dotnet test tests/MonshouNoMusic.Tests -c Release --logger "trx;LogFileName=tests.trx" --collect:"XPlat Code Coverage"
+      - name: Benchmarks Zero-GC (código de salida 1 si algún hot-path asigna memoria)
+        run: dotnet run -c Release --project tests/MonshouNoMusic.Benchmarks -- --out benchmarks-${{ matrix.os }}.md
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: quality-${{ matrix.os }}
+          path: |
+            tests/MonshouNoMusic.Tests/TestResults/**
+            benchmarks-${{ matrix.os }}.md
+
+  engine:
+    name: Compilación Godot y pruebas de humo
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - name: Descargar Godot ${{ env.GODOT_RELEASE }} (.NET)
+        run: |
+          curl -fsSL -o godot.zip "https://github.com/godotengine/godot-builds/releases/download/${GODOT_RELEASE}/Godot_v${GODOT_RELEASE}_mono_linux_x86_64.zip"
+          unzip -q godot.zip -d "$HOME/godot"
+          echo "GODOT=$HOME/godot/Godot_v${GODOT_RELEASE}_mono_linux_x86_64/Godot_v${GODOT_RELEASE}_mono_linux.x86_64" >> "$GITHUB_ENV"
+      - name: Compilar (Debug y ExportRelease, 0 avisos)
+        run: |
+          dotnet build MonshouNoMusic.csproj -c Debug -warnaserror
+          dotnet build MonshouNoMusic.csproj -c ExportRelease -warnaserror
+      - name: Importar recursos
+        run: timeout 600 "$GODOT" --headless --path . --import
+      - name: Biblioteca de ejemplo para las pruebas de humo
+        run: mkdir -p "$HOME/Music" && cp -r tests/Fixtures/Library/Album "$HOME/Music/"
+      - name: Pruebas de humo en el motor
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq xvfb libgl1-mesa-dri > /dev/null
+          timeout 300 "$GODOT" --headless --path . res://scenes/Diagnostics/AudioSmokeTest.tscn
+          timeout 300 "$GODOT" --headless --path . res://scenes/Diagnostics/MetadataSmokeTest.tscn
+          timeout 300 xvfb-run -a -s "-screen 0 1600x1000x24" "$GODOT" --path . --rendering-driver opengl3 res://scenes/Diagnostics/UiSmokeTest.tscn
+          timeout 300 xvfb-run -a -s "-screen 0 1600x1000x24" "$GODOT" --path . --rendering-driver opengl3 res://scenes/Diagnostics/UiClickTest.tscn
+
+  export:
+    name: Exportar binarios de producción
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [quality, engine]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: android-actions/setup-android@v3
+      - name: SDK Android (plataforma 36, build-tools 36.1.0)
+        run: sdkmanager "platforms;android-36" "build-tools;36.1.0" "platform-tools"
+      - name: Godot y plantillas de exportación
+        run: |
+          curl -fsSL -o godot.zip "https://github.com/godotengine/godot-builds/releases/download/${GODOT_RELEASE}/Godot_v${GODOT_RELEASE}_mono_linux_x86_64.zip"
+          unzip -q godot.zip -d "$HOME/godot"
+          GODOT="$HOME/godot/Godot_v${GODOT_RELEASE}_mono_linux_x86_64/Godot_v${GODOT_RELEASE}_mono_linux.x86_64"
+          echo "GODOT=$GODOT" >> "$GITHUB_ENV"
+          curl -fsSL -o templates.tpz "https://github.com/godotengine/godot-builds/releases/download/${GODOT_RELEASE}/Godot_v${GODOT_RELEASE}_mono_export_templates.tpz"
+          mkdir -p "$HOME/.local/share/godot/export_templates"
+          unzip -q templates.tpz -d /tmp/tpl
+          mv /tmp/tpl/templates "$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable.mono"
+          # Ajustes del editor: rutas de SDK y keystore de depuración.
+          "$GODOT" --headless --quit > /dev/null 2>&1 || true
+          SETTINGS=$(ls "$HOME"/.config/godot/editor_settings-4*.tres)
+          keytool -genkeypair -keystore "$HOME/debug.keystore" -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass android -keypass android -dname "CN=Android Debug,O=Android,C=US"
+          {
+            echo "export/android/android_sdk_path = \"$ANDROID_SDK_ROOT\""
+            echo "export/android/java_sdk_path = \"$JAVA_HOME\""
+            echo "export/android/debug_keystore = \"$HOME/debug.keystore\""
+            echo "export/android/debug_keystore_user = \"androiddebugkey\""
+            echo "export/android/debug_keystore_pass = \"android\""
+          } >> "$SETTINGS"
+      - name: Compilar e importar
+        run: |
+          dotnet build MonshouNoMusic.csproj -c ExportRelease
+          timeout 600 "$GODOT" --headless --path . --import
+      - name: Exportar escritorio
+        run: |
+          mkdir -p build/windows build/linux build/macos build/android
+          "$GODOT" --headless --path . --export-release "Windows Desktop" build/windows/MonshouNoMusic.exe
+          "$GODOT" --headless --path . --export-release "Linux" build/linux/MonshouNoMusic.x86_64
+          "$GODOT" --headless --path . --export-release "macOS" build/macos/MonshouNoMusic.zip
+      - name: Exportar Android (APK y AAB firmados)
+        env:
+          GODOT_ANDROID_KEYSTORE_RELEASE_PATH: ${{ runner.temp }}/release.keystore
+          GODOT_ANDROID_KEYSTORE_RELEASE_USER: ${{ secrets.ANDROID_KEYSTORE_ALIAS }}
+          GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          echo "$KEYSTORE_B64" | base64 -d > "$GODOT_ANDROID_KEYSTORE_RELEASE_PATH"
+          "$GODOT" --headless --path . --install-android-build-template --export-release "Android APK" build/android/MonshouNoMusic.apk
+          "$GODOT" --headless --path . --export-release "Android AAB" build/android/MonshouNoMusic.aab
+          rm -f "$GODOT_ANDROID_KEYSTORE_RELEASE_PATH"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: monshou-no-music-${{ github.ref_name }}
+          path: build/**

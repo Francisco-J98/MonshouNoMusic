@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="mp_channel_name">Reproducción</string>
+    <string name="mp_channel_description">Controles de reproducción de música</string>
+    <string name="mp_action_play">Reproducir</string>
+    <string name="mp_action_pause">Pausar</string>
+    <string name="mp_action_next">Siguiente</string>
+    <string name="mp_action_previous">Anterior</string>
+    <string name="mp_action_stop">Detener</string>
+    <string name="mp_unknown_title">Sin título</string>
+</resources>

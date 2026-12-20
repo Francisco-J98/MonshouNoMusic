@@ -1,0 +1,616 @@
+# FASE 5 — QA, seguridad y builds de producción
+
+**Monshou No Music 1.0.6** · Godot 4.8 .NET (4.8.stable.mono.official.6b1d9928d) · C# 14 / .NET 10 · renderer `gl_compatibility`
+
+Esta fase cierra el proyecto. Incluye una suite de pruebas sobre el código de producción real y
+fuzzing de todos los parsers de datos externos. También incluye una auditoría de seguridad,
+benchmarks de memoria que hacen fallar el build si un hot-path asigna, presets de exportación
+verificados exportando de verdad las cinco plataformas, y CI. El manual de referencia está en
+[`MANUAL_TECNICO.md`](MANUAL_TECNICO.md).
+
+---
+
+## 1. Resumen de resultados
+
+| Verificación | Resultado |
+|---|---|
+| Pruebas xUnit (unitarias, integración, fuzzing, seguridad) | **222/222** (1.0.6; 221 en la 1.0.5, 220 en la 1.0.2, 216 en la 1.0.0) en Release (~7 s). Más de 30 ejecuciones completas, 10 de ellas con 2 núcleos saturados por otra carga, y 3 tras extraer el ZIP limpio. Una ejecución anterior falló una vez sin poder reproducirse; después se endurecieron las pruebas sensibles al tiempo (§3) |
+| Benchmarks Zero-GC (23 hot-paths) | **0 B/op en los 23**, 0 recolecciones gen0; `OK: 0 violaciones Zero-GC` |
+| `UiSmokeTest` en el motor (con ventana y `--headless`) | **32/32**: los 24 de la Fase 4 más 8 nuevos de entrada táctil sintética |
+| `UiClickTest` en el motor (1.0.1–1.0.4): la app real manejada con clics y con el dedo | **75/75** (1.0.4 añade 7 de vertical a 360 dp; 1.0.5, 8 de álbumes; 1.0.6, 20 de toques, altura de páginas, modo coche y playlist inteligente). Con el código 1.0.0 falla en 8 comprobaciones (§4.1). Sin los arreglos táctiles de la 1.0.2 falla en 2 (§4.2) |
+| `AudioSmokeTest` / `MetadataSmokeTest` | OK / OK |
+| Compilación Godot `Debug` y `ExportRelease` | 0 avisos, 0 errores |
+| Exportación real con `export_presets.cfg` | Linux ✔ (ejecutado), Windows ✔, macOS universal ✔, APK ✔, AAB ✔ |
+| Fallos reales encontrados y corregidos en esta fase | **12** (§4, §4.1 y §4.2) |
+
+---
+
+## 2. Qué se entrega
+
+```
+tests/
+  .gdignore                         ← Godot ignora la carpeta (no entra en el .pck)
+  SharedSources.props               ← fuentes de producción compartidas por pruebas y benchmarks
+  MonshouNoMusic.Quality.sln        ← solución solo de calidad (la del juego sigue siendo MonshouNoMusic.sln)
+  Fixtures/
+    generate_fixtures.sh            ← regenera todas las muestras con ffmpeg + flac (reproducible)
+    Flac/  s8 m16 s16 s16_0 s16_bs s16_noseek s24 s32 c6 (.flac + PCM .raw de referencia),
+           s16_corrupt.flac, s24_trunc.flac
+    Library/Album  01.mp3 02.ogg 03.flac 04.wav corrupto.mp3 · Library/Oculto (.nomedia)
+    cover300.jpg cover64.jpg
+  MonshouNoMusic.Tests/             ← xUnit 2.9.3 · Microsoft.NET.Test.Sdk 18.13.0 · coverlet 10.1.1
+    Support/TestSupport.cs          ← TempDir, Fixtures, Alloc.Measure, DirectGateway, TrackFactory
+    Core/ Utils/ Audio/ Metadata/ Storage/ UI/ Security/
+  MonshouNoMusic.Benchmarks/        ← consola: tabla Markdown + código de salida ≠ 0 si un hot-path asigna
+export_presets.cfg                  ← Windows Desktop, Linux, macOS, Android APK, Android AAB
+.github/workflows/ci.yml            ← pruebas + benchmarks, build Godot + pruebas de humo, exportación en etiquetas
+docs/FASE_5_PRODUCCION.md           ← este documento
+docs/MANUAL_TECNICO.md              ← manual técnico definitivo
+```
+
+Cambios en el proyecto principal:
+
+- `MonshouNoMusic.csproj` pasa a la versión `1.0.0` y excluye `tests/**`, porque Godot.NET.Sdk
+  compila todos los `*.cs` del árbol.
+- `project.godot` pasa a la versión `1.0.0`.
+- `.gitignore` añade `build/`.
+- `UiSmokeTest` gana la sección de entrada sintética (§6.3) que la Fase 4 dejó pendiente.
+
+### 2.1 Por qué las pruebas compilan los `.cs` de producción
+
+`SharedSources.props` incluye los ficheros de `src/` con `<Compile Include=… LinkBase=…>`. No se
+usa una copia ni una referencia al ensamblado de Godot. Así:
+
+- se prueba exactamente el código que se distribuye;
+- los tipos `internal` son accesibles sin `InternalsVisibleTo`;
+- las pruebas no necesitan el motor ni GodotSharp.
+
+Se incluye todo lo que no depende de Godot: Core, Utils, Storage, Metadata (salvo `ArtworkEditor` y
+`ArtworkTextureCache`), Audio/Decoding, la cola y el controlador de reproducción, la plataforma de
+escritorio pura y la lógica pura de la UI. Lo que necesita nodos se prueba dentro del motor con las
+escenas `scenes/Diagnostics/*SmokeTest.tscn`.
+
+---
+
+## 3. Suite de pruebas
+
+| Área | Pruebas | Qué cubre |
+|---|---:|---|
+| Core | 31 | `RingBuffer` (redondeo a potencia de 2, wraparound, SPSC con 2 M elementos, 0 B); `ValueStringBuilder`; pools; `FixedText256`; `EventChannel` (0 B, desuscripción durante la publicación); `DeferredEventChannel` (concurrente, desbordamiento); `Result`; `ServiceRegistry`; `Logger` (productor 0 B, mensajes formateados); rotación de `FileLogSink` |
+| Utils | 59 | `TimeFormatter`, `DurationLabelCache`, `PathSanitizer` (traversal, nombres reservados de Windows, longitud), `SearchNormalizer`, `TextSanitizer`, vectores FNV-1a, `AudioFormatSniffer`, `AtomicFile`, `PathUtils.IsUnderRoot` (con `..`), `SafeFileProbe`, `AudioMath`, `RateLimiter`, `MonotonicClock` |
+| Audio | 41 | Decodificador FLAC **bit a bit** contra el PCM de la herramienta oficial (8/16/24/32 bits, mono, estéreo y 5.1, tamaños de bloque, sin seektable); seek exacto a la muestra; bucle de decodificación con 0 B; ficheros dañados; CRC8/CRC16; `BitReader`; `LinearResampler` (longitud, DC, continuidad entre bloques, 0 B); `StereoMapper`; `ManagedSource` + `DecodeWorker`; `PlaybackQueue` (repetición, aleatorio, insertar a continuación, mover y quitar, acceso concurrente); `PlaybackController` (anterior/reinicio a 3 s, AudioFocus/ducking/auriculares, comandos multimedia, saltar pistas fallidas, parar tras 10 fallos, gapless y estadísticas) |
+| Metadata | 22 | Lector MP3/Ogg/FLAC/WAV; escritura **en sitio y vía Scoped Storage** en los 4 formatos con relectura; audio FLAC intacto bit a bit tras dos ediciones; carátula; entrada corrupta rechazada y sin tocar; restauración si la sobrescritura no se verifica; **recuperación al arrancar** de una escritura interrumpida (diario + `.bak`); sanitizador; LRC; recorte de carátula |
+| Storage | 22 | Ajustes (ida y vuelta, cuarentena `.corrupt`, valores acotados, UTF-8 inválido, fichero de 5 MB); escáner (incremental, modificado, borrado, SD expulsada, **bucles de symlinks**); FTS5 con entrada maliciosa; agrupaciones; renombrar, mover y borrar; **renombrado que intenta salir de la carpeta**; renombrado solo de mayúsculas en Linux; editor de metadatos con BD, FTS e invalidación de carátulas; letras; playlists manuales e inteligentes; M3U8 export/import; M3U de 16 MB+; 50 000 pistas en < 200 ms; volúmenes de escritorio |
+| UI (lógica pura) | 29 | `ColorMath` (HSL ida y vuelta en 2000 colores, contraste ≥ 3:1 garantizado); paletas WCAG; color dominante (0 B); `LayoutResolver`; `OrientationDecider` (vetos, histéresis, NaN); `VirtualListMath` (incluido 200 M filas); `KineticScroller`; scroll a 0 B; `GestureMath`; `SessionStore`; agrupaciones con 20 000 pistas |
+| Security (fuzzing) | 12 | §5 |
+
+Ejecutar:
+
+```bash
+dotnet test tests/MonshouNoMusic.Tests -c Release
+dotnet test tests/MonshouNoMusic.Tests --filter "FullyQualifiedName~Security"   # solo fuzzing
+```
+
+Las pruebas con tiempos tienen margen para ejecutarse en paralelo con otras:
+
+- 50 000 pistas: el mejor de 3 intentos debe quedar por debajo de 200 ms;
+- el controlador de reproducción espera eventos asíncronos hasta 10 s.
+
+Los tiempos representativos son los del benchmark dedicado (§7).
+
+Las pruebas Zero-GC usan `GC.GetAllocatedBytesForCurrentThread()`, que tiene precisión de byte en
+el hilo actual. Antes de medir se calienta el código (JIT por niveles y PGO). Después se miden dos
+rondas y se toma la menor: una asignación real por operación aparece en ambas, mientras que una
+asignación perezosa única del runtime solo aparece en una. Esto se explica en §7.2.
+
+---
+
+## 4. Fallos reales encontrados y corregidos
+
+| # | Fallo | Impacto | Corrección | Prueba |
+|---|---|---|---|---|
+| 1 | `PathUtils.IsUnderRoot("/m/a", "/m/a/../../etc")` devolvía `true` | Validación de rutas burlable con `..` | Normaliza con `Path.GetFullPath` si hay segmentos `.`/`..`; nuevo `HasDotSegment` | `PathUtils_IsUnderRoot` (casos `..`) |
+| 2 | `FileLogSink` medía el tamaño sin los bytes aún en el búfer | Los logs crecían por encima del límite antes de rotar | Contador `_bytesWritten` (UTF-8 exacto, sin asignaciones) | `FileSink_RotatesAndFormats` |
+| 3 | `FlacDecoder.Read` tras un `Open` fallido | `DivideByZeroException` (0 canales) | Guarda de estado: devuelve -1 / `InvalidState` | `Garbage_FailsInOpen` |
+| 4 | `FlacDecoder.Open` fallido no liberaba el stream | Descriptor de fichero filtrado por cada fichero dañado | `ReleaseStreamAfterFailedOpen()` en ambos caminos de error | ídem + fuzzing |
+| 5 | Renombrar `a.wav` → `A.wav` en Linux con un `A.wav` distinto ya presente | El servicio lo trataba como «solo mayúsculas». La pasarela de escritorio movía el original a `*.mp-rename` y al fallar **lo dejaba con ese nombre**: la pista desaparecía | El servicio detecta la entrada exacta en el directorio y devuelve `DestinationExists`. La pasarela deshace el paso intermedio si falla | `Rename_CaseOnlyOntoDistinctFile…` |
+| 6 | `settings.json` con UTF-8 inválido dentro de una cadena | `InvalidOperationException` no capturada: **la app no arrancaba** | Se trata como fichero corrupto: se aparta a `.corrupt` y se usan valores por defecto | `InvalidUtf8_IsQuarantined…` + fuzzing |
+
+Endurecimiento adicional: `DesktopFileGateway.RenameAsync` rechaza cualquier nombre que no sea un
+nombre de fichero simple (`..`, separadores, rutas absolutas). Es una segunda barrera además del
+saneado del servicio.
+
+### 4.1 Corrección 1.0.1: la interfaz no respondía al abrir la app
+
+**Síntoma (informado al probar la 1.0.0):** la app compilaba y se veía, pero los botones no hacían
+nada. Cambiar el tema no cambiaba la interfaz, «Añadir carpeta» no añadía nada y la biblioteca
+mostraba «Biblioteca no disponible».
+
+**Causa:** `MainShell` resolvía los servicios en `_EnterTree`. Cuando `Main.tscn` es la escena
+principal, Godot mete en el árbol el autoload `AppBootstrap` y la escena en la misma pasada: primero
+todos los `_EnterTree` y después los `_Ready`. Ajustes, biblioteca, motor, playlists y demás se
+registran en el `_Ready` del autoload, así que el shell los buscaba antes de que existieran. El
+`UiContext` quedaba con todo a `null` y cada botón terminaba en un `?.` que no hacía nada, sin error
+en el log.
+
+**Por qué no lo detectaron las pruebas:** `UiSmokeTest` crea el shell por código cuando el autoload
+ya está listo, así que el orden era distinto al de la app real. Además cambiaba el tema llamando a la
+API del servicio, no pulsando el botón.
+
+**Corrección:** el contexto se construye al principio de `MainShell._Ready`. El `_Ready` del autoload
+(hermano anterior en la raíz) se ejecuta siempre antes.
+
+**Prueba nueva, `scenes/Diagnostics/UiClickTest.tscn`:** contiene `Main.tscn` instanciada dentro del
+propio `.tscn`, así que arranca en el mismo orden que la app. Todas las acciones se hacen con eventos
+de ratón reales sobre los botones:
+
+- biblioteca con canciones y reproducir una con un clic;
+- tema Claro y AMOLED (se comprueba el ajuste guardado y el color de fondo);
+- color de acento, modo coche y salir con Escape;
+- añadir carpeta (se acepta el selector emitiendo `dir_selected`);
+- interruptor del ecualizador, crear playlist y Play/Pausa.
+
+Resultado en la 1.0.1: **35/35** (la 1.0.1 se anunció como 36/36 por un error al contar las líneas del log; eran 35), y **8 fallos** con el código 1.0.0. Se ejecuta en CI después de `UiSmokeTest`.
+También se comprobó a mano la build de release de Linux con Xvfb y clics de `xdotool`: biblioteca,
+reproducción, tema Claro, añadir carpeta y nueva playlist.
+
+Otros cambios menores de la 1.0.1:
+
+- El botón «Completo» de Ajustes pasa a llamarse «Reescaneo completo».
+- En Windows, la detección del tipo de volumen al añadir una carpeta ignora mayúsculas en la letra
+  de unidad.
+- `version/code` de Android sube a 2.
+
+### 4.2 Corrección 1.0.2: Android (móvil y tablet)
+
+Informado al probar la 1.0.1 en Android: la rotación no seguía al sensor, en apaisado no se llegaba a
+Ajustes, la interfaz táctil costaba de usar y la música no se añadía (memoria interna y SD) aunque se
+concedieran los permisos.
+
+| Problema | Causa | Corrección |
+|---|---|---|
+| La rotación automática no funcionaba | Godot 4.8 trae los sensores **desactivados** por defecto (`input_devices/sensors/enable_gravity=false`), así que `Input.GetGravity()` devolvía 0. Además, `OrientationDecider` daba prioridad a `DisplayServer.OrientationChanged`. En Android ese evento sale de `onConfigurationChanged` y refleja la orientación **de la pantalla**, no la física: con la orientación fijada por la app nunca cambia y anulaba a la gravedad | Se activa `enable_gravity` en `project.godot`. La gravedad (ya rotada por Godot a coordenadas de pantalla) es la señal principal; el evento del sistema solo se usa si no hay gravedad. Nueva prueba en `UiLogicTests` |
+| En apaisado no se podía entrar en Ajustes | El riel lateral tenía 7 entradas de 56 dp (≈ 416 dp) y un teléfono apaisado tiene ≈ 360 dp de alto: «Ajustes» quedaba fuera de la pantalla | El riel y la barra lateral están dentro de un scroll; entradas de 52 dp. En teléfono apaisado se oculta el título de la página (salvo para volver atrás) para ganar alto |
+| Costaba desplazar las páginas con el dedo | En Godot el arrastre táctil lo procesa el `ScrollContainer`, pero los botones, paneles e interruptores (`MouseFilter.Stop`) no dejan pasar el evento: solo se podía desplazar tocando huecos vacíos | Nuevo `TouchScrollContainer` (Ajustes, Ecualizador, editor, letras, playlists, chips, navegación): pasa a `MouseFilter.Pass` los controles que solo se pulsan. Al superar la zona muerta los botones reciben `NOTIFICATION_SCROLL_BEGIN` y cancelan la pulsación. `ToggleSwitch` ahora solo conmuta si la pulsación empezó y terminó en él y no hubo desplazamiento |
+| La música no se añadía | 1) Los escaneos no se encolaban: si se añadía una carpeta mientras corría otro escaneo (p. ej. el primero tras conceder el permiso), el segundo devolvía «scan already running» y la carpeta nunca se escaneaba, sin avisar. 2) El primer escaneo solo vigilaba `/Music` de cada volumen (o la raíz si no existía): la música de Download, de carpetas propias o de la SD no aparecía. 3) En Android 10 faltaba `requestLegacyExternalStorage`, necesario para leer por ruta | 1) `LibraryScanner` encola los escaneos con un `SemaphoreSlim` (prueba `Scanner_ConcurrentScansAreQueuedNotDropped`). 2) `AndroidStorageVolumeProvider.DiscoverMusicDirectories` consulta MediaStore y vigila las carpetas de primer nivel donde hay audio, en todos los volúmenes (`MusicDirectoryDiscovery`, con pruebas). Nuevo botón **«Buscar música»** en Ajustes para bibliotecas ya creadas. Al añadir una carpeta en el móvil se elige antes el volumen (memoria interna, SD, USB), porque el selector integrado no puede subir hasta `/storage`. 3) Los presets Android activan `read_external_storage`: Godot genera `requestLegacyExternalStorage=true` (verificado con `aapt2` en el APK exportado; solo tiene efecto en Android 10) |
+
+**Vista previa móvil en escritorio** (solo para revisar la UI): `godot --path . -- --mobile-preview=2.75`
+activa los layouts táctiles con la densidad indicada.
+
+`UiClickTest` añade 5 comprobaciones:
+
+- arrastrar con eventos táctiles (`InputEventScreenTouch`/`ScreenDrag` por `Input.ParseInputEvent`, como
+  en Android) empezando sobre un chip: la página se desplaza y el chip no se activa;
+- en apaisado con 340 px de alto, el riel deja llegar a Ajustes.
+
+Si se quitan los dos arreglos, fallan 2 comprobaciones.
+
+**Sin verificar en un dispositivo real.** Este entorno no tiene KVM, así que no se puede ejecutar el
+emulador de Android. La lectura por ruta con `READ_MEDIA_AUDIO` y la consulta a MediaStore siguen la
+documentación de Android, pero no se han probado en un teléfono.
+
+**Formatos:** solo se reconocen MP3, OGG Vorbis, WAV y FLAC. Los `.m4a`/AAC, `.opus` y `.wma` se ignoran
+al escanear.
+
+### 4.3 Corrección 1.0.3: vertical y escaneo en Android
+
+Informado al probar la 1.0.2 en móviles: la vista vertical necesitaba adaptarse, «Buscar música» se
+quedaba en «Buscando carpetas con música…» y Reescanear no respondía.
+
+- **«Buscar música» ya no puede quedarse colgado:**
+  - Tiene un límite de 30 s y captura cualquier error, que se muestra en la línea de estado. Antes una
+    excepción en la tarea en segundo plano se perdía y el texto se quedaba fijo.
+  - Muestra cada paso: carpetas encontradas, añadidas, o por qué no hay ninguna.
+- **Llamadas al plugin desde el hilo principal:** `AndroidPluginBridge` envía `getStorageVolumes` y
+  `queryMediaStoreAudio` al hilo principal de Godot cuando se piden desde el escáner o el arranque. Es el
+  camino que usa el propio motor. Si en 10 s no se atiende, se llama directamente.
+- **Errores visibles:** el arranque y el primer escaneo tras conceder el permiso registran cualquier
+  excepción. Antes se perdían sin rastro.
+- **Reescanear** ya no se rechaza si hay otro escaneo: se pone en cola y lo indica. Nuevo botón **«Detener
+  escaneo»**. Al abrir Ajustes se muestra el progreso del escaneo en curso.
+- **«Copiar diagnóstico»** copia al portapapeles un informe para pegarlo en un mensaje: versión, Android/API
+  y modelo, estado del permiso, volúmenes legibles, carpetas, número de canciones, estado del escaneo y las
+  últimas 80 líneas del registro.
+- **Permisos:** en Android 13+ basta el permiso **«Música y audio»** (`READ_MEDIA_AUDIO`). En 12 y
+  anteriores es «Almacenamiento» (`READ_EXTERNAL_STORAGE`). No hace falta «Todos los archivos».
+- **Vertical:**
+  - Los chips de tema y orientación y los colores de acento saltan de línea (`HFlowContainer`) en vez de
+    cortarse.
+  - En pantallas de 480 dp o más de ancho (móviles grandes y tablets en vertical), la barra inferior
+    muestra las 7 secciones. En las estrechas muestra 4; Letra, Visualizador y Ecualizador siguen en el
+    reproductor.
+- APK de comprobación exportado: `versionCode 4`, `versionName 1.0.3`.
+- Pruebas: 220/220, `UiClickTest` 40/40, `UiSmokeTest` OK.
+- **Sigue sin verificarse en un dispositivo real.**
+
+### 4.4 Corrección 1.0.4: SQLite no abría en Android y la UI se cortaba en vertical
+
+Informado al probar el APK 1.0.3: «No se pudo buscar música: SqliteLibraryRepository.Initialize» y la
+interfaz cortada en vertical.
+
+- **Causa raíz (comprobada en el APK):**
+  - `SQLitePCLRaw.lib.e_sqlite3` no trae un binario `android-*` para .NET. Al publicar para
+    `android-arm64`/`android-x64`, el SDK cae al activo nativo `linux-arm64`/`linux-x64`.
+  - Godot copia la salida de publish al APK, de modo que `lib/arm64-v8a/libe_sqlite3.so` era la build
+    **glibc de Linux** (`readelf -d` → `NEEDED libc.so.6`, md5 idéntico al de `runtimes/linux-arm64`).
+  - Esa biblioteca pisaba la build de Android del plugin AAR. En Android no existe `libc.so.6`, así que
+    SQLite nunca cargaba: sin base de datos no hay biblioteca, ni escaneo, ni «Buscar música».
+- **Arreglo:** dos targets en `MonshouNoMusic.csproj` (`MnmDropLinuxSqliteOnAndroid*`) retiran
+  `libe_sqlite3.so` de copy-local y de publish cuando el RID empieza por `android`. Queda la del AAR,
+  compilada con el NDK. Verificado en el APK exportado: `arm64-v8a` y `x86_64` dependen de `libc.so`,
+  `libm.so`, `libdl.so` y `liblog.so` (Bionic) y su md5 coincide con `jni/<abi>/libe_sqlite3.so` del AAR.
+- **Carga más robusta:**
+  - El plugin Kotlin precarga `e_sqlite3` con `System.loadLibrary` y guarda el error si falla.
+  - `AndroidSqliteBootstrap` prueba el nombre corto, la ruta dentro del APK (`<apk>!/lib/<abi>/`) y
+    `nativeLibraryDir`, y registra el error de cada intento.
+- **Errores visibles:** si la base de datos no abre, el aviso y la línea de estado de Ajustes muestran el
+  tipo y mensaje de la excepción raíz. «Copiar diagnóstico» incluye ese error y el informe de carga de
+  SQLite. Buscar, Reescanear y Añadir carpeta lo indican en vez de fallar sin explicación.
+- **Vertical:**
+  - El estado del escaneo, el estado de la biblioteca y la información de carátula ajustan el texto en
+    varias líneas. Antes un mensaje largo (como el error de SQLite) ensanchaba Ajustes por encima de la
+    pantalla.
+  - Los avisos se recolocan al cambiar el tamaño o girar la pantalla; antes podían quedar fuera.
+  - Los chips del visualizador (estilo y FPS) bajan de línea.
+  - `UiClickTest` comprueba ahora a 360 dp en vertical que ninguna sección se sale por la derecha, con un
+    aviso largo en pantalla. Sin estos arreglos fallan 7 comprobaciones.
+- APK de comprobación exportado: `versionCode 5`, `versionName 1.0.4`.
+- Pruebas: 220/220, `UiClickTest` 47/47, `UiSmokeTest` OK.
+- **Sigue sin verificarse en un dispositivo real.**
+
+### 4.5 Pulido 1.0.5: segundo plano, notificación, álbumes, transiciones, modo coche e icono
+
+Informado al probar la 1.0.4 (la biblioteca ya funcionaba): la pista avanzaba sin sonido en segundo
+plano, adelantar desde la notificación fuera de la app no funcionaba, los álbumes no mostraban sus
+canciones, la Biblioteca se cortaba en vertical; además se pidió nuevo icono, transiciones más fluidas y
+mejorar el modo coche.
+
+- **Audio en segundo plano:**
+  - Godot pausa su salida OpenSL en `onPause` (`GodotLib.focusout`). El plugin la reactiva con
+    `GodotLib.focusin()` si `keepAudioAlive` está activo.
+  - El fallo: el puente C# solo activaba `keepAudioAlive` al arrancar el servicio y lo desactivaba en
+    cualquier `Stopped`. Tras una parada intermedia ya no se volvía a activar, así que la app quedaba en
+    silencio al salir de ella.
+  - Ahora `AndroidMediaSessionBridge` lo deriva de cada cambio de estado (activo en Playing, Buffering y
+    Loading). Si cambia con la app ya en segundo plano (botones de la notificación, auriculares), el
+    plugin reanuda o vuelve a pausar el driver en ese momento. La cola del hilo de render de Godot se
+    atiende aunque su bucle esté pausado.
+- **Notificación y pantalla de bloqueo:** un salto (`seekTo` desde la notificación, Bluetooth o la app) no
+  cambia el estado, así que nadie publicaba la nueva posición y la barra del sistema volvía al punto
+  anterior. `PlaybackController.Seek` la publica en el acto.
+- **Álbumes:**
+  - Nueva prueba xUnit: cada álbum, artista y género, con etiquetas mezcladas (mayúsculas, artista del
+    álbum distinto, comillas, espacios), abre exactamente sus pistas.
+  - `UiClickTest` abre un álbum con clic en escritorio y con el dedo a 360 dp, y comprueba que se ven
+    sus canciones.
+  - Red de seguridad: si el filtro de artista no casara con ninguna pista, se muestra el álbum sin filtrar.
+  - En el teléfono no se ha podido reproducir el fallo. Si persiste, «Copiar diagnóstico» lo registra.
+- **Biblioteca y páginas en vertical:**
+  - Las pestañas (Canciones, Álbumes…) saltan de línea en vez de quedar cortadas por el borde.
+  - La cabecera de álbum o playlist ya no ensancha la página: los botones saltan de línea. Lo comprueba
+    `UiClickTest` a 360 dp.
+  - `SafeAreaContainer` vuelve a leer el área segura cada 0,5 s: Android entrega los márgenes de las
+    barras del sistema después del primer frame y los cambia sin que cambie el tamaño de la ventana.
+- **Transiciones:**
+  - Saltar de canción a mano (siguiente, anterior o tocar otra) funde la pista que sonaba en 0,35 s
+    mientras se carga la nueva, en vez de cortarla en seco con un clic y un silencio.
+  - La nueva entra con un fundido de 80 ms. Gapless y crossfade automáticos no cambian.
+  - `AudioSmokeTest` prueba un salto y dos saltos encadenados en pleno fundido.
+- **Modo coche:**
+  - Tiempos transcurrido y total grandes, línea «A continuación», reloj y botones de aleatorio y repetir
+    de 64 dp.
+  - La pantalla no se apaga mientras está visible; se restaura al salir.
+  - En vertical, la carátula pasa arriba y los controles debajo.
+- **Icono:**
+  - La corchea enviada por el usuario, vectorizada con potrace, en blanco sobre degradado violeta:
+    `icon.svg`, iconos adaptativos de Android (fondo, primer plano y monocromo, en `assets/icons/`),
+    icono de la notificación y marcador de carátula dentro de la app.
+  - La silueta interna es un array estático: la propiedad `ReadOnlySpan<float> => [...]` asignaba en cada
+    dibujo y la prueba Zero-GC lo detectó.
+- APK de comprobación exportado: `versionCode 6`, `versionName 1.0.5`.
+- Pruebas: 221/221, `UiClickTest` 55/55, `UiSmokeTest` OK (Zero-GC 0 B), `AudioSmokeTest` OK.
+- **Sigue sin verificarse en un dispositivo real.**
+
+### 4.6 Corrección 1.0.6: páginas sin altura, toques, acento, tema Estelar, modo coche y playlists inteligentes
+
+Informado al probar la 1.0.5 en un Galaxy S25 Ultra.
+
+- **Páginas con altura 0 (causa del editor de playlist inteligente vacío; probable en los álbumes):**
+  - Las páginas anclaban su contenido con `SetAnchorsPreset(FullRect)` antes de tener tamaño. Ese método
+    solo cambia los anclajes y conserva los márgenes calculados en ese momento. Según el orden de
+    maquetación, el contenido podía quedar con altura 0.
+  - Medido en el editor de playlists inteligentes: `ScrollContainer` de 490×0. Por eso «Inteligente» no
+    mostraba nada.
+  - Las 37 llamadas pasan a `SetAnchorsAndOffsetsPreset(FullRect)`, que fija márgenes 0.
+  - `UiClickTest` comprueba que cada sección ocupa toda la altura y que la lista de un álbum ocupa la
+    página.
+  - La página de álbum muestra un aviso si no encuentra canciones. El registro (incluido en «Copiar
+    diagnóstico») anota cada apertura: álbum, artista, pistas esperadas y encontradas.
+- **Toques en pantalla táctil:**
+  - Las listas no dejan una fila resaltada al tocarla con el dedo; la selección queda para teclado y
+    ratón. Se detecta con `InputEvent.DeviceIdEmulation`.
+  - `TouchHoverReset` borra el resaltado (hover) del último botón al levantar el dedo. Godot dejaba el
+    puntero emulado encima del botón.
+  - Tocar mientras una lista o página se desliza por inercia solo la detiene, como en Android, en
+    `VirtualList` y `TouchScrollContainer`. En el motor no se ha podido reproducir el clic fantasma que
+    abría el selector de archivos.
+  - Nuevas comprobaciones: sin selección tras tocar, sin hover al soltar y sin activar el botón bajo el
+    dedo al frenar una inercia.
+- **Acento:**
+  - «Acento desde la carátula» pasa a estar desactivado por defecto, con nueva clave
+    `accentFromArtworkOptIn`. El valor antiguo, que venía activado, se ignora.
+  - Elegir un color de acento desactiva la opción.
+  - Prueba xUnit nueva.
+- **Tema Estelar:**
+  - Azul noche (`#05070F`), superficies índigo apagadas y texto color luz de estrella.
+  - Detrás del contenido, un campo de 140 estrellas estático y dos nebulosas difusas por debajo del 5 % de
+    opacidad.
+  - Solo se redibuja al cambiar de tamaño; Zero-GC sigue en 0 B. Captura en
+    `docs/capturas/desktop_library_stellar.png`.
+- **Modo coche:**
+  - Los botones y la barra se escalan por escalones según la altura útil.
+  - En un móvil apaisado (unos 411 dp, menos con la barra de navegación) el botón de pausa quedaba
+    cortado.
+  - `UiClickTest` comprueba que el botón se ve entero a 891×411, 891×370, 780×340 y 411×891. A 780×340
+    fallaba sin el arreglo.
+- **Playlists inteligentes:**
+  - El editor explica qué son y ofrece plantillas: «Añadidas recientemente», «Más escuchadas»,
+    «Escuchadas esta semana», «Nunca escuchadas» y «Alta calidad (FLAC)».
+  - Por defecto aplica la primera plantilla. La regla anterior, «más de 5 reproducciones», salía vacía en
+    una biblioteca nueva.
+  - Al guardar, la playlist se abre para ver sus canciones.
+  - Corregida una tarjeta de regla que se añadía a dos padres y no aparecía.
+- Los avisos en pantalla también quedan en el registro, para el diagnóstico.
+- APK de comprobación exportado: `versionCode 7`, `versionName 1.0.6`.
+- Pruebas: 222/222, `UiClickTest` 75/75, `UiSmokeTest` OK (Zero-GC 0 B), `AudioSmokeTest` OK.
+- **Sigue sin verificarse en un dispositivo real.**
+
+---
+
+## 5. Fuzzing
+
+Es determinista: las semillas son fijas, así que un fallo se reproduce igual en CI. Cada objetivo
+tiene un guardián de tiempo, y un bucle infinito cuenta como fallo.
+
+| Objetivo | Entrada | Requisito comprobado |
+|---|---|---|
+| `FlacDecoder` | 4 ficheros × 300 mutaciones (bytes aleatorios, truncado, rachas `0xFF`, bit flips en cabecera) + 2000 bloques de basura con y sin `fLaC` | Sin excepciones; muestras finitas en [-1, 1]; nunca más salida que la declarada; seek tras mutación |
+| `BasicMetadataReader` (lectura + carátula) | 4 formatos × 300 mutaciones | Sin excepciones; duración ≥ 0; títulos acotados |
+| ID3/FLAC con tamaños declarados enormes | ID3 de 256 MB, APIC de 2 GB y PICTURE de 16 MB en ficheros de KB | Sin reservas gigantes (< 64 MB asignados en total) |
+| `LrcFormat`, `SmartPlaylistJson`, `SessionStore.Parse`, `AudioFormatSniffer`, `BuildFtsMatch` | 3000 entradas aleatorias de un alfabeto hostil | Sin excepciones |
+| `SmartPlaylistJson` | 3000 mutaciones de un documento válido | Resultado válido o error controlado |
+| `JsonSettingsStore` | 400 mutaciones | Valores siempre en rango (crossfade 0–12 s, volumen 0–1, EQ finito) — **encontró el fallo 6** |
+| Importación M3U8 | 150 ficheros aleatorios o con `../../etc/passwd`, `%00` y líneas de 5000 caracteres | Sin excepciones; coincidencias ≤ entradas |
+| `SessionStore` | `int.MaxValue` en cada posición de 32 bits | Nunca reserva una cola gigante |
+
+---
+
+## 6. Auditoría de seguridad y casos límite
+
+### 6.1 Superficie de ataque y mitigaciones
+
+| Amenaza | Mitigación | Verificado por |
+|---|---|---|
+| Inyección SQL | Todas las consultas usan parámetros (`$x`). La única concatenación son nombres de columna de un `switch` sobre enums, nunca texto del usuario | Revisión (`grep`); pruebas de búsqueda y de listas inteligentes con `' OR 1=1; DROP TABLE` |
+| Inyección FTS5 | `BuildFtsMatch` entrecomilla cada palabra (`"x"*`) y duplica comillas, así que operadores como `NEAR`, `OR` o `col:` quedan neutralizados | `Search_FtsPrefixAndMaliciousInput`, fuzzing |
+| Path traversal al renombrar | `PathSanitizer` sustituye separadores e inválidos y recorta puntos finales; la pasarela rechaza lo que no sea un nombre simple | `Rename_CannotEscapeTheFolder` (6 variantes) |
+| Rutas en `.m3u8` ajenos | La importación solo **empareja** con pistas ya presentes en la biblioteca (ruta exacta o nombre); nunca abre ni crea la ruta indicada | `Playlists_ManualSmartAndM3u8`, fuzzing M3U |
+| Ficheros enormes | Límites antes de leer: ajustes 1 MB, LRC 1 MB, M3U 16 MB; tamaños de tags y carátulas acotados | Pruebas de tamaño + fuzzing ID3/FLAC |
+| Ficheros corruptos o truncados | Lectores con `Result`. La escritura de tags valida antes de tocar nada; en escritorio confirma con `File.Replace` atómico; en Scoped Storage usa diario + copia de seguridad y verificación | Pruebas de escritura, restauración y recuperación |
+| Bucles de enlaces simbólicos | El escáner omite `ReparsePoint` | `Scanner_SurvivesSymlinkLoops` |
+| Volumen expulsado | Una raíz inaccesible no poda la biblioteca | `Scanner_IncrementalModifiedDeletedAndEjectedVolume` |
+| Borrado accidental | Escritorio: papelera del sistema (`OS.MoveToTrash`), sin borrado definitivo salvo opción explícita. Android: consentimiento de MediaStore | Fase 2 + pruebas de servicio |
+| Android: componentes expuestos | `PlaybackService` con `exported=false`. Solo se exporta `MediaButtonReceiver` (obligatorio para botones de auriculares y AVRCP) | `aapt2 dump` del APK exportado (§8.3) |
+| Android: permisos | `READ_MEDIA_AUDIO` (13+), `READ_EXTERNAL_STORAGE` solo ≤ 32, `WRITE_EXTERNAL_STORAGE` solo ≤ 28, servicio en primer plano `mediaPlayback`, notificaciones. Sin `INTERNET` | ídem |
+| Secretos | Las contraseñas de keystore nunca van en `export_presets.cfg`. Godot las guarda en `.godot/export_credentials.cfg` o se leen de variables de entorno (§8.2) | Revisión del cfg |
+| Datos de usuario en copias de seguridad | `user_data_backup/allow=false` | Preset |
+
+### 6.2 Casos límite cubiertos
+
+Entre otros:
+
+- volumen expulsado en mitad de un escaneo y fichero borrado fuera de la app;
+- fichero modificado mientras la app está cerrada;
+- edición de una pista que se está reproduciendo por streaming en Scoped Storage (`FileInUse`);
+- corte de batería a mitad de una sobrescritura (recuperación al arrancar);
+- 10 pistas fallidas seguidas (parada controlada);
+- auriculares desconectados (pausa sin reanudación automática);
+- cola vacía;
+- posiciones `NaN` o `∞` en scroll y en sensores;
+- listas de 200 millones de filas;
+- sesión truncada o de versión desconocida;
+- nombres reservados de Windows (`CON`).
+
+### 6.3 Entrada táctil sintética (pendiente de la Fase 4)
+
+`UiSmokeTest` inyecta eventos reales con `Viewport.PushInput`. Siguen el mismo camino que un dedo
+en Android, porque allí `pointing/emulate_mouse_from_touch=true` convierte los toques en ratón.
+Se comprueba:
+
+- un arrastre sobre la lista de 200 000 filas la desplaza (con inercia);
+- en la carátula (`SwipeArea`): swipe a izquierda, derecha y abajo, toque, doble toque y pulsación larga se reconocen cada uno **una sola vez**;
+- un arrastre corto y lento no dispara nada.
+
+---
+
+## 7. Benchmarks de memoria (verificación 0 GC)
+
+```bash
+dotnet run -c Release --project tests/MonshouNoMusic.Benchmarks -- --out informe.md   # --quick: 10× menos iteraciones
+```
+
+Código de salida `1` si **cualquier** operación marcada Zero-GC asigna un solo byte. Lo usa CI.
+
+### 7.1 Resultados (Linux x64, Xeon 2,1 GHz, 4 núcleos, .NET 10.0.16, GC de estación concurrente)
+
+| Área | Operación | ns/op | Bytes/op | GC gen0 | Zero-GC |
+|---|---|---:|---:|---:|:---:|
+| Core | RingBuffer<float> escribir+leer 4096 muestras | 701.8 | 0.0 | 0 | ✅ |
+| Core | ValueStringBuilder (stackalloc) texto + int + double | 80.3 | 0.0 | 0 | ✅ |
+| Core | EventChannel.Publish (2 oyentes, struct in) | 47.2 | 0.0 | 0 | ✅ |
+| Core | DeferredEventChannel Enqueue+Dispatch | 127.9 | 0.0 | 0 | ✅ |
+| Core | Logger.Log interpolado (nivel filtrado) | 14.5 | 0.0 | 0 | ✅ |
+| Core | Logger.Log interpolado (encolado al hilo consumidor) | 404.8 | 0.0 | 0 | ✅ |
+| Audio | AudioMath.ApplyGain + Peak (4096, SIMD) | 1974.7 | 0.0 | 0 | ✅ |
+| Audio | LinearResampler 44.1→48 kHz (1024 frames est.) | 18248.0 | 0.0 | 0 | ✅ |
+| Audio | StereoMapper 5.1→estéreo (1024 frames) | 2487.9 | 0.0 | 0 | ✅ |
+| Audio | FlacDecoder.Read 4096 frames (16 bit estéreo) | 121263.4 | 0.0 | 0 | ✅ |
+| Audio | FlacDecoder.SeekToFrame aleatorio + Read | 720694.5 | 0.0 | 0 | ✅ |
+| UI | DominantColorExtractor carátula 256×256 | 83798.7 | 0.0 | 0 | ✅ |
+| UI | VirtualListMath ClampScroll + VisibleRange (50k filas) | 28.7 | 0.0 | 0 | ✅ |
+| UI | KineticScroller.Step (fling + fricción) | 22.1 | 0.0 | 0 | ✅ |
+| UI | OrientationDecider.Update (gravedad + histéresis) | 31.5 | 0.0 | 0 | ✅ |
+| UI | GestureMath.ClassifyRelease | 5.9 | 0.0 | 0 | ✅ |
+| UI | ColorMath.EnsureContrast (acento sobre AMOLED) | 748.7 | 0.0 | 0 | ✅ |
+| UI | DurationLabelCache.Get (etiqueta de progreso) | 10.1 | 0.0 | 0 | ✅ |
+| UI | LyricsDocument.FindLineIndex (400 líneas, binaria) | 16.6 | 0.0 | 0 | ✅ |
+| Utils | SearchNormalizer.Normalize(span) con acentos | 206.7 | 0.0 | 0 | ✅ |
+| Utils | Fnv1a64.Hash ruta de 64 caracteres | 132.4 | 0.0 | 0 | ✅ |
+| Utils | PathSanitizer.TrySanitizeFileName (stackalloc) | 57.7 | 0.0 | 0 | ✅ |
+| Utils | TimeFormatter.Format (span) | 8.6 | 0.0 | 0 | ✅ |
+
+| Base de datos (SQLite WAL + FTS5, 50 000 pistas) | Tiempo |
+|---|---:|
+| Insertar 50 000 pistas (lotes, WAL) | 3418 ms |
+| Búsqueda FTS5 por prefijo «luna fue» (conteo + página) | 18 ms |
+| Página de 100 a mitad de la lista, orden por artista | 1 ms |
+| Agrupar álbumes (vista Álbumes) | 321 ms |
+| Crear lista inteligente (2 reglas) + estadísticas | 45 ms |
+| Firmas de ficheros para escaneo incremental | 78 ms |
+
+Lectura de los números:
+
+- El FLAC se decodifica a unas **770× tiempo real**: 4096 frames son 93 ms de audio y se decodifican en 0,12 ms.
+- Un frame de UI a 120 Hz dura 8,3 ms. Scroll, gestos, orientación y etiquetas suman menos de 0,1 µs por frame.
+
+### 7.2 Notas de metodología (honestas)
+
+- **Asignación perezosa del runtime.** La primera vez que el `lock` del logger sufre contención
+  con el hilo consumidor, `Monitor` crea su evento de espera: 280 B, una sola vez por proceso. Por
+  eso se miden dos rondas y se informa la menor. La segunda ronda da 0 B en todas las operaciones.
+- **`AudioSmokeTest` informa 1 recolección gen0** durante la reproducción de la biblioteca de
+  ejemplo. Coincide exactamente con la build de la Fase 4 sobre la misma biblioteca, así que no es
+  una regresión. La causa es la carga de pistas (≈ 3,7 MB en todos los hilos: lectura de ficheros
+  y creación de streams nativos), que no es un hot-path. El bombeo de audio, el espectro, el
+  progreso y el scroll están medidos a 0 B: benchmarks y 600 frames de UI completa en
+  `UiSmokeTest`.
+
+---
+
+## 8. Presets de exportación
+
+Las claves se verificaron contra el código fuente del commit exacto del binario
+(`6b1d9928d`): `get_export_options()` de cada plataforma, `EditorExport::_save()` para la
+cabecera y `GodotTools/Export/ExportPlugin.cs` para `dotnet/*`. Un script comprobó que **todas** las
+claves del fichero existen. Después se exportaron las cinco plataformas con el binario oficial.
+
+| Preset | Plataforma | Salida | Configuración clave |
+|---|---|---|---|
+| Windows Desktop | `Windows Desktop` | `build/windows/MonshouNoMusic.exe` | x86_64, icono `icon.svg`, metadatos del ejecutable, consola de depuración solo en debug, firma desactivada (ver §8.2) |
+| Linux | `Linux` | `build/linux/MonshouNoMusic.x86_64` | x86_64, `.pck` separado |
+| macOS | `macOS` | `build/macos/MonshouNoMusic.zip` | **universal** (arm64 + x86_64), `com.monshounomusic.app`, categoría Música, macOS 11+/13+, firma ad-hoc integrada, sin notarizar |
+| Android APK | `Android` | `build/android/MonshouNoMusic.apk` | Gradle (obligatorio para el plugin v2), arm64-v8a + x86_64, minSdk 24, targetSdk 36, `com.monshounomusic.app`, categoría Audio, edge-to-edge, sin copia de seguridad de datos |
+| Android AAB | `Android` | `build/android/MonshouNoMusic.aab` | Igual que el APK, formato App Bundle para Google Play |
+
+Común a todos:
+
+- excluye `tests/*`, `docs/*`, `android-plugin/*`, `scenes/Diagnostics/*` y `*.md`;
+- `dotnet/include_scripts_content=false` y sin símbolos de depuración.
+
+Android solo empaqueta arm64-v8a y x86_64 porque el runtime .NET de Android no tiene objetivos de
+32 bits.
+
+### 8.1 Exportaciones reales realizadas
+
+Con el editor oficial `4.8.stable.mono` en modo headless y las plantillas oficiales
+`4.8.stable.mono`:
+
+| Preset | Resultado | Comprobación |
+|---|---|---|
+| Linux | 162 MB (binario + `.pck` + `data_*`) | **Ejecutado**: arranca, abre la BD, escanea, monta la UI y se apaga en orden, todo en release |
+| Windows | 187 MB | Contiene `e_sqlite3.dll`, el ensamblado y el runtime. **No ejecutado**: no hay Windows en el entorno |
+| macOS | 128 MB `.zip` | `.app` universal con `data_*_arm64` y `data_*_x86_64` (cada uno con `libe_sqlite3.dylib`); `Info.plist` correcto. **No ejecutado** |
+| APK (debug y release) | 181 MB / 168 MB | `aapt2 dump`: paquete, versionName 1.0.0, targetSdk 36, permisos, ABIs, plugin v2 registrado y servicio `mediaPlayback`. `apksigner verify` OK. **No instalado en un dispositivo** |
+| AAB (release) | 78 MB | `base/lib/{arm64-v8a,x86_64}` con `libe_sqlite3.so`; firmado |
+
+El APK pesa más que el AAB porque incluye dos ABIs, cada una con su `libgodot_android.so` de unos
+65 MB. Google Play sirve desde el AAB solo la ABI del dispositivo.
+
+### 8.2 Firma
+
+- **Android, release.** Las credenciales no se guardan en el preset. Hay dos opciones:
+  - el diálogo de exportación (Godot las guarda en `.godot/export_credentials.cfg`, fuera del control de versiones);
+  - variables de entorno: `GODOT_ANDROID_KEYSTORE_RELEASE_PATH`, `GODOT_ANDROID_KEYSTORE_RELEASE_USER` y `GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD`.
+
+  La exportación de prueba usó un keystore desechable creado en `/tmp` y borrado después.
+- **Android, debug.** Usa el keystore de depuración del editor (`export/android/debug_keystore`).
+- **Windows.** Para firmar con Authenticode: `codesign/enable=true` y el certificado en el diálogo.
+  La firma necesita `signtool` (Windows) u `osslsigncode` (Linux/macOS).
+- **macOS.** Firma ad-hoc incluida. Para distribuir sin avisos de Gatekeeper:
+  - `codesign/codesign=3` (Xcode) o `2` (rcodesign), con certificado Developer ID;
+  - `notarization/notarization` con Apple ID o API key.
+
+### 8.3 Exportar desde la línea de comandos
+
+```bash
+dotnet build -c ExportRelease
+godot --headless --path . --import
+godot --headless --path . --export-release "Windows Desktop" build/windows/MonshouNoMusic.exe
+godot --headless --path . --export-release "Linux"           build/linux/MonshouNoMusic.x86_64
+godot --headless --path . --export-release "macOS"           build/macos/MonshouNoMusic.zip
+# Android: SDK (plataforma 36, build-tools) y JDK 17+ configurados en Ajustes del editor → Exportar → Android
+godot --headless --path . --install-android-build-template --export-release "Android APK" build/android/MonshouNoMusic.apk
+godot --headless --path . --export-release "Android AAB" build/android/MonshouNoMusic.aab
+```
+
+Requisito previo: plantillas `4.8.stable.mono` instaladas (Editor → Gestionar plantillas de
+exportación). `--install-android-build-template` crea `android/build/` con su `.gdignore`; esa
+carpeta es generada y no se versiona.
+
+Al exportar en modo headless, Godot muestra al salir
+`ERROR: EditorSettings not instantiated yet … shutdown_adb_on_exit`. Es un aviso del propio editor
+durante el apagado y no afecta al resultado: código de salida 0 y artefactos completos.
+
+---
+
+## 9. Integración continua (`.github/workflows/ci.yml`)
+
+| Job | Cuándo | Qué hace |
+|---|---|---|
+| `quality` | push, PR | `dotnet test` (trx + cobertura) y benchmarks. Falla si algún hot-path asigna. Sube resultados e informe |
+| `engine` | push, PR | Descarga Godot 4.8 .NET y compila Debug y ExportRelease con `-warnaserror`. Importa recursos y copia la biblioteca de `tests/Fixtures` a `~/Music`. Ejecuta `AudioSmokeTest` y `MetadataSmokeTest` en headless y `UiSmokeTest` y `UiClickTest` con Xvfb y OpenGL 3 por software |
+| `export` | etiquetas `v*` | Instala plantillas, Android SDK 36 y JDK 21. Exporta los 5 presets y sube los binarios. El keystore de release se recibe de los secretos `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_ALIAS` y `ANDROID_KEYSTORE_PASSWORD` y se borra al terminar |
+
+La matriz de `quality` se validó en Linux. Las pruebas que dependen del sistema de ficheros
+(symlinks y mayúsculas) ya se adaptan con `OperatingSystem.Is*`. Para activar Windows y macOS basta
+con añadirlos a `matrix.os`, pero no se han ejecutado en este entorno.
+
+---
+
+## 10. Límites conocidos
+
+- Sin pruebas en hardware real: FPS y batería en Android de gama baja o tablets, y APK instalado en
+  dispositivo. Los binarios de Windows y macOS se generaron pero no se ejecutaron. Esto queda como
+  QA manual previo a publicar: checklist en `MANUAL_TECNICO.md` §11.
+- macOS sin notarizar: la primera apertura requiere «Abrir» desde el menú contextual.
+- Heredados de fases anteriores (sin cambios):
+  - gapless exacto a la muestra solo entre FLAC de igual frecuencia;
+  - teclas multimedia en macOS solo con la ventana enfocada;
+  - MPRIS sin `artUrl`;
+  - frames ID3 comprimidos o cifrados no se conservan al reescribir.
+
+---
+
+## 11. Reproducir toda la verificación
+
+```bash
+bash tests/Fixtures/generate_fixtures.sh            # opcional: las muestras ya vienen en el ZIP
+dotnet test tests/MonshouNoMusic.Tests -c Release
+dotnet run  -c Release --project tests/MonshouNoMusic.Benchmarks
+dotnet build MonshouNoMusic.csproj -c Debug && dotnet build MonshouNoMusic.csproj -c ExportRelease
+godot --headless --path . --import
+godot --headless --path . res://scenes/Diagnostics/AudioSmokeTest.tscn
+godot --headless --path . res://scenes/Diagnostics/MetadataSmokeTest.tscn
+godot --path . res://scenes/Diagnostics/UiSmokeTest.tscn
+godot --path . res://scenes/Diagnostics/UiClickTest.tscn
+```
