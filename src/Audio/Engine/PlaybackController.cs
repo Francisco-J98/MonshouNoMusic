@@ -231,8 +231,11 @@ public sealed class PlaybackController :
 
     public void OnStateChanged(PlaybackState previous, PlaybackState current, ErrorCode error)
     {
+        // La instantánea del motor aún es la del ciclo anterior: al cargar otra pista contenía la posición de
+        // la que sonaba antes y la barra de la notificación saltaba a ese punto.
         PlaybackSnapshot s = _engine.Snapshot;
-        _session?.UpdatePlaybackState(current, s.PositionSeconds, s.DurationSeconds, current == PlaybackState.Playing ? 1f : 0f);
+        double position = current == PlaybackState.Loading ? 0 : s.PositionSeconds;
+        _session?.UpdatePlaybackState(current, position, s.DurationSeconds, current == PlaybackState.Playing ? 1f : 0f);
         if (current == PlaybackState.Playing)
         {
             _session?.Activate();

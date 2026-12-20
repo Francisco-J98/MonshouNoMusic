@@ -1,6 +1,6 @@
 # FASE 5 — QA, seguridad y builds de producción
 
-**Monshou No Music 1.0.6** · Godot 4.8 .NET (4.8.stable.mono.official.6b1d9928d) · C# 14 / .NET 10 · renderer `gl_compatibility`
+**Monshou No Music 1.0.7** · Godot 4.8 .NET (4.8.stable.mono.official.6b1d9928d) · C# 14 / .NET 10 · renderer `gl_compatibility`
 
 Esta fase cierra el proyecto. Incluye una suite de pruebas sobre el código de producción real y
 fuzzing de todos los parsers de datos externos. También incluye una auditoría de seguridad,
@@ -14,10 +14,10 @@ verificados exportando de verdad las cinco plataformas, y CI. El manual de refer
 
 | Verificación | Resultado |
 |---|---|
-| Pruebas xUnit (unitarias, integración, fuzzing, seguridad) | **222/222** (1.0.6; 221 en la 1.0.5, 220 en la 1.0.2, 216 en la 1.0.0) en Release (~7 s). Más de 30 ejecuciones completas, 10 de ellas con 2 núcleos saturados por otra carga, y 3 tras extraer el ZIP limpio. Una ejecución anterior falló una vez sin poder reproducirse; después se endurecieron las pruebas sensibles al tiempo (§3) |
+| Pruebas xUnit (unitarias, integración, fuzzing, seguridad) | **223/223** (1.0.7; 222 en la 1.0.6, 221 en la 1.0.5, 220 en la 1.0.2, 216 en la 1.0.0) en Release (~7 s). Más de 30 ejecuciones completas, 10 de ellas con 2 núcleos saturados por otra carga, y 3 tras extraer el ZIP limpio. Una ejecución anterior falló una vez sin poder reproducirse; después se endurecieron las pruebas sensibles al tiempo (§3) |
 | Benchmarks Zero-GC (23 hot-paths) | **0 B/op en los 23**, 0 recolecciones gen0; `OK: 0 violaciones Zero-GC` |
 | `UiSmokeTest` en el motor (con ventana y `--headless`) | **32/32**: los 24 de la Fase 4 más 8 nuevos de entrada táctil sintética |
-| `UiClickTest` en el motor (1.0.1–1.0.4): la app real manejada con clics y con el dedo | **75/75** (1.0.4 añade 7 de vertical a 360 dp; 1.0.5, 8 de álbumes; 1.0.6, 20 de toques, altura de páginas, modo coche y playlist inteligente). Con el código 1.0.0 falla en 8 comprobaciones (§4.1). Sin los arreglos táctiles de la 1.0.2 falla en 2 (§4.2) |
+| `UiClickTest` en el motor (1.0.1–1.0.4): la app real manejada con clics y con el dedo | **80/80** (1.0.4 añade 7 de vertical a 360 dp; 1.0.5, 8 de álbumes; 1.0.6, 20 de toques, altura de páginas, modo coche y playlist inteligente; 1.0.7, 5 de biblioteca vacía y ráfaga de «Siguiente»). Con el código 1.0.0 falla en 8 comprobaciones (§4.1). Sin los arreglos táctiles de la 1.0.2 falla en 2 (§4.2) |
 | `AudioSmokeTest` / `MetadataSmokeTest` | OK / OK |
 | Compilación Godot `Debug` y `ExportRelease` | 0 avisos, 0 errores |
 | Exportación real con `export_presets.cfg` | Linux ✔ (ejecutado), Windows ✔, macOS universal ✔, APK ✔, AAB ✔ |
@@ -363,6 +363,64 @@ Informado al probar la 1.0.5 en un Galaxy S25 Ultra.
 - Los avisos en pantalla también quedan en el registro, para el diagnóstico.
 - APK de comprobación exportado: `versionCode 7`, `versionName 1.0.6`.
 - Pruebas: 222/222, `UiClickTest` 75/75, `UiSmokeTest` OK (Zero-GC 0 B), `AudioSmokeTest` OK.
+- **Sigue sin verificarse en un dispositivo real.**
+
+### 4.7 Corrección 1.0.7: cierre al saltar pistas, notificación desincronizada y biblioteca vacía cortada
+
+Informado al probar la 1.0.6 en un Galaxy S25 Ultra: la app se cerraba al pulsar «Siguiente» varias veces,
+la reproducción y la notificación se desincronizaban en segundo plano al bloquear y desbloquear, y el aviso
+de biblioteca vacía (texto y botón «Ir a Ajustes») se salía por la derecha (captura del usuario).
+
+- **Biblioteca vacía cortada:**
+  - El aviso se anclaba con `SetAnchorsPreset(Center)`: su esquina superior izquierda quedaba en el centro y
+    crecía solo hacia la derecha. Ahora ocupa toda la zona (`SetAnchorsAndOffsetsPreset(FullRect)`), el texto
+    ajusta con márgenes de 24 dp y el botón queda centrado.
+  - El mismo patrón se corrigió en el aviso de Playlists vacías y en el estado de Letras.
+  - `UiClickTest` muestra el aviso a 360×780 y a 891×411 (apaisado con barra lateral) y comprueba que cabe y
+    que «Ir a Ajustes» está centrado. Con el código 1.0.6 falla en 3 comprobaciones; el botón medía
+    x=180–460 en una pantalla de 360, igual que en la captura.
+- **Cierre al pulsar «Siguiente» muchas veces** (sin poder ver el registro del teléfono; se corrigieron las
+  causas posibles encontradas en el código):
+  - Cada pulsación lanzaba su propia carga de pista. Un MP3 se lee entero en memoria (alquiler del
+    `ArrayPool` redondeado a potencia de 2, más la copia de Godot), así que una ráfaga sumaba cientos de MB
+    a la vez. Ahora hay como mucho una carga en curso; las pulsaciones intermedias solo actualizan cuál es la
+    última, que se carga al terminar la actual.
+  - `DecodeWorker` decodificaba una fuente FLAC fuera del cerrojo. Al saltar, el hilo de audio la liberaba a
+    mitad de un `Read`: el búfer del decodificador volvía al `ArrayPool` mientras se seguía escribiendo en
+    él. `Remove` espera ahora a que termine el bloque en curso. Nueva prueba xUnit
+    `DecodeWorker_RemoveWaitsForTheBlockBeingDecoded`, que falla con el código 1.0.6.
+  - Una excepción no prevista al cargar una pista en un hilo del pool cerraba el proceso. Se captura y la
+    pista cuenta como fallida.
+  - Las llamadas al plugin desde hilos del pool (carátula de la notificación, escáner) pasan por un hilo JNI
+    dedicado (`AndroidJniThread`). Godot adjunta a la JVM cada hilo que llama al plugin y no lo desadjunta
+    nunca, y los hilos del pool terminan al quedar ociosos.
+  - Servicio Android: la publicación de la notificación nunca lanza (sesión ya liberada, límites del
+    sistema) y las carátulas se reducen a 512 px como mucho. Antes una de 1000 px viajaba entera (4 MB).
+  - `AudioSmokeTest` hace una ráfaga de 40 saltos (varios en el mismo frame) y `UiClickTest` 30 toques
+    seguidos en el botón «Siguiente» del minirreproductor. En ambos la pista que suena coincide con la de la
+    cola al terminar.
+- **Desincronización en segundo plano y en la notificación:**
+  - La posición de MP3/OGG/WAV se calculaba con el reloj de pared. Android detiene el driver de audio de
+    Godot al bloquear la pantalla o salir de la app hasta que el plugin lo reactiva; en ese hueco la
+    posición seguía avanzando sin sonido y la pista se cambiaba antes de terminar. El motor lleva ahora un
+    reloj de audio que no avanza mientras el driver no mezcla (`AudioServer.GetTimeSinceLastMix`, consultado
+    10 veces por segundo porque toma el cerrojo del driver).
+  - Las actualizaciones de la notificación llegaban a la vez desde el hilo de audio, el pool y el hilo
+    principal, sin orden: una carátula o un estado viejos podían pisar a los nuevos. `AndroidMediaSessionBridge`
+    guarda el último valor y lo envía desde un único hilo. Además compara cada 2 s la posición que
+    muestra el sistema con la del motor y la corrige si se desvía más de 0,75 s. También reenvía todo al
+    volver a la app.
+  - Android descarta las actualizaciones de notificación de una app que pasan de unas 5 por segundo. Al
+    saltar varias pistas seguidas se podía perder la última y la notificación quedaba con otra canción. El
+    servicio publica ahora como mucho una cada 300 ms y siempre la última.
+  - Al empezar a cargar otra pista se publicaba la posición de la anterior; ahora se publica 0.
+- Firma: el APK se firma con un keystore de depuración nuevo, guardado en la carpeta del proyecto
+  (`build-keys/`) para las siguientes versiones. El de la 1.0.6 se creó en un entorno temporal y no se
+  conserva, así que **hay que desinstalar la 1.0.6 antes de instalar la 1.0.7** (la biblioteca se vuelve a
+  escanear).
+- APK de comprobación exportado: `versionCode 8`, `versionName 1.0.7`.
+- Pruebas: 223/223, `UiClickTest` 80/80, `UiSmokeTest` OK (Zero-GC 0 B), `AudioSmokeTest` OK, benchmarks
+  `OK: 0 violaciones Zero-GC`.
 - **Sigue sin verificarse en un dispositivo real.**
 
 ---

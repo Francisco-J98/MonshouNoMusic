@@ -17,6 +17,14 @@ public sealed class DecodeWorker : IDisposable
 
     private readonly ManagedSource?[] _sources = new ManagedSource?[MaxSources];
     private readonly Lock _gate = new();
+
+    /// <summary>
+    /// Se mantiene mientras se decodifica una fuente. <see cref="Remove"/> lo atraviesa antes de volver, así que
+    /// quien libera la fuente después nunca lo hace con el worker dentro de ella. Antes se podía liberar a mitad de
+    /// un <c>Read</c> (saltos rápidos de pista): el búfer del decodificador volvía al <c>ArrayPool</c> mientras
+    /// seguía escribiéndose y otra pista recibía datos corruptos.
+    /// </summary>
+    private readonly Lock _serviceGate = new();
     private readonly AutoResetEvent _wake = new(false);
     private readonly Thread _thread;
     private float[] _decodeScratch = new float[ChunkFrames * 8];
@@ -55,7 +63,7 @@ public sealed class DecodeWorker : IDisposable
         return false;
     }
 
-    /// <summary>Retira una fuente (no la libera).</summary>
+    /// <summary>Retira una fuente (no la libera). Al volver, el worker ya no la está usando.</summary>
     public void Remove(ManagedSource source)
     {
         lock (_gate)
@@ -66,6 +74,14 @@ public sealed class DecodeWorker : IDisposable
                 {
                     _sources[i] = null;
                 }
+            }
+        }
+
+        if (Thread.CurrentThread != _thread)
+        {
+            // Barrera: espera a que termine el bloque que se esté decodificando (como mucho un trozo de 4096 frames).
+            lock (_serviceGate)
+            {
             }
         }
     }
@@ -88,26 +104,29 @@ public sealed class DecodeWorker : IDisposable
             bool didWork = false;
             for (int i = 0; i < MaxSources; i++)
             {
-                ManagedSource? source;
-                lock (_gate)
+                lock (_serviceGate)
                 {
-                    source = _sources[i];
-                }
+                    ManagedSource? source;
+                    lock (_gate)
+                    {
+                        source = _sources[i];
+                    }
 
-                if (source is null || source.IsDisposed)
-                {
-                    continue;
-                }
+                    if (source is null || source.IsDisposed)
+                    {
+                        continue;
+                    }
 
-                try
-                {
-                    didWork |= Service(source);
-                }
-                catch (Exception ex)
-                {
-                    // Un fichero que falla (SD extraída, E/S) nunca tumba el hilo.
-                    Logger.Exception(LogCategory.Decoder, ex, "DecodeWorker");
-                    source.Fail(ErrorCode.DecoderFailure);
+                    try
+                    {
+                        didWork |= Service(source);
+                    }
+                    catch (Exception ex)
+                    {
+                        // Un fichero que falla (SD extraída, E/S) nunca tumba el hilo.
+                        Logger.Exception(LogCategory.Decoder, ex, "DecodeWorker");
+                        source.Fail(ErrorCode.DecoderFailure);
+                    }
                 }
             }
 

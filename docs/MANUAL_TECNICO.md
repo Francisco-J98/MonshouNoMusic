@@ -1,6 +1,6 @@
 # Monshou No Music — Manual técnico
 
-**Versión 1.0.6** · Godot 4.8 .NET · C# 14 / .NET 10 LTS · renderer Compatibility (`gl_compatibility`)
+**Versión 1.0.7** · Godot 4.8 .NET · C# 14 / .NET 10 LTS · renderer Compatibility (`gl_compatibility`)
 · Windows, Linux, macOS y Android 7+ (API 24–36)
 
 Este manual es la referencia única para compilar, probar, exportar, mantener y ampliar el
@@ -344,7 +344,10 @@ Lo automatizado está en §7. Antes de publicar, en dispositivos reales:
 >   `unzip -p app.apk lib/arm64-v8a/libe_sqlite3.so > s.so && readelf -d s.so` no debe mostrar `libc.so.6`.
 > - Anclar a pantalla completa siempre con `SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect)`, nunca con
 >   `SetAnchorsPreset`, que conserva márgenes calculados antes de tener tamaño y puede dejar el control
->   con altura 0 (1.0.6).
+>   con altura 0 (1.0.6). Para centrar algo (avisos de lista vacía), tampoco `SetAnchorsPreset(Center)`:
+>   el control crece solo hacia la derecha. Se usa un contenedor `FullRect` con alineación centrada (1.0.7).
+> - Ninguna llamada al plugin Android desde hilos del pool: `AndroidPluginBridge` las pasa al hilo JNI
+>   dedicado. La sesión multimedia se actualiza solo a través de `AndroidMediaSessionBridge` (1.0.7).
 > - Un `Label` con texto variable (estados, errores, rutas) debe ajustar (`AutowrapMode`) o recortar
 >   (`TextOverrunBehavior` + `ClipText`). Si no, su ancho mínimo ensancha la página por encima de la
 >   pantalla. `UiClickTest` lo comprueba a 360 dp.

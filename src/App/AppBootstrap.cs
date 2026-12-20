@@ -54,6 +54,7 @@ public partial class AppBootstrap : Node, IEventListener<PermissionChangedEvent>
 {
     private GodotMainThreadDispatcher? _dispatcher;
     private AndroidPluginBridge? _android;
+    private AndroidMediaSessionBridge? _androidSession;
     private LibraryScanner? _scanner;
     private SqliteLibraryRepository? _repository;
     private IStorageVolumeProvider? _volumes;
@@ -183,7 +184,9 @@ public partial class AppBootstrap : Node, IEventListener<PermissionChangedEvent>
         IPlatformFileGateway gateway;
         if (_android is not null)
         {
-            session = new AndroidMediaSessionBridge(_android);
+            var androidSession = new AndroidMediaSessionBridge(_android) { SnapshotProvider = () => engine.Snapshot };
+            _androidSession = androidSession;
+            session = androidSession;
             permissions = new AndroidStoragePermissionService(_android, platform.DataDirectory);
             gateway = new AndroidFileGateway(_android, permissions);
             _volumes = new AndroidStorageVolumeProvider(_android);
@@ -387,6 +390,10 @@ public partial class AppBootstrap : Node, IEventListener<PermissionChangedEvent>
                 break;
             case NotificationApplicationResumed:
                 Logger.Info(LogCategory.Platform, "Aplicación reanudada.");
+                _androidSession?.Resync(); // notificación y pantalla de bloqueo al día tras desbloquear
+                break;
+            case NotificationApplicationFocusIn:
+                _androidSession?.Resync();
                 break;
             case NotificationOsMemoryWarning:
                 Logger.Warning(LogCategory.Platform, "Aviso de memoria baja del sistema.");

@@ -230,10 +230,60 @@ public partial class AudioSmokeTest : Node, IEventListener<TrackChangedEvent>
                 _skipTimer = 0;
                 break;
             case 4 when s.State == PlaybackState.Paused:
+                // 1.0.7: ráfaga de «Siguiente»/«Anterior» como al pulsar el botón muchas veces seguidas
+                // (antes cerraba la app en el móvil). Varias pulsaciones caen en el mismo frame.
+                controller.Resume();
+                _burstLeft = 40;
+                _burstRandom = new Random(7);
+                _skipPhase = 5;
+                _skipTimer = 0;
+                break;
+            case 5:
+                if (_burstLeft > 0)
+                {
+                    _skipTimer = 0;
+                    int presses = _burstRandom!.Next(1, 4);
+                    for (int i = 0; i < presses && _burstLeft > 0; i++, _burstLeft--)
+                    {
+                        if (_burstRandom.Next(5) == 0)
+                        {
+                            controller.Previous();
+                        }
+                        else
+                        {
+                            controller.Next();
+                        }
+                    }
+
+                    break;
+                }
+
+                if (s.State == PlaybackState.Playing && s.PositionSeconds > 0.3)
+                {
+                    TrackId expected = controller.Queue.Current;
+                    if (s.CurrentTrack != expected)
+                    {
+                        Fail($"ráfaga: suena {s.CurrentTrack.Value} pero la cola está en {expected.Value}");
+                    }
+                    else
+                    {
+                        Logger.Info(LogCategory.General, $"SMOKE: ráfaga de 40 saltos OK (suena {s.CurrentTrack.Value})");
+                    }
+
+                    controller.Pause();
+                    _skipPhase = 6;
+                    _skipTimer = 0;
+                }
+
+                break;
+            case 6 when s.State == PlaybackState.Paused:
                 Finish();
                 break;
         }
     }
+
+    private int _burstLeft;
+    private Random? _burstRandom;
 
     private void Fail(string reason)
     {

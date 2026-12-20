@@ -17,6 +17,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
@@ -46,6 +47,13 @@ class PlaybackService : Service() {
         const val NOTIFICATION_ID = 0x4D50
         private const val MAX_WAKELOCK_MS = 6L * 60L * 60L * 1000L
 
+        /**
+         * Separación mínima entre dos publicaciones de la notificación. Android descarta en silencio las
+         * actualizaciones de una app que pasan de ~5 por segundo: al pulsar «Siguiente» varias veces seguidas
+         * se perdía la última y la notificación se quedaba con otra canción. Siempre se publica la última.
+         */
+        private const val MIN_REFRESH_INTERVAL_MS = 300L
+
         private const val ACTIONS = PlaybackStateCompat.ACTION_PLAY or
             PlaybackStateCompat.ACTION_PAUSE or
             PlaybackStateCompat.ACTION_PLAY_PAUSE or
@@ -63,6 +71,8 @@ class PlaybackService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var isForeground = false
     private var noisyRegistered = false
+    @Volatile private var destroyed = false
+    private var lastRefreshAt = 0L
     @Volatile private var lastCommandFromButton = false
 
     private val noisyReceiver = object : BroadcastReceiver() {
@@ -110,7 +120,11 @@ class PlaybackService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // Obligatorio tras startForegroundService(): entrar en primer plano en < 5 s.
-        enterForeground(buildNotification())
+        try {
+            enterForeground(buildNotification())
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "initial notification failed", e)
+        }
         if (intent != null && Intent.ACTION_MEDIA_BUTTON == intent.action) {
             val event: KeyEvent? = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
             if (event != null) {
@@ -119,7 +133,7 @@ class PlaybackService : Service() {
                 lastCommandFromButton = false
             }
         }
-        refresh()
+        requestRefresh()
         return START_NOT_STICKY
     }
 
@@ -134,6 +148,7 @@ class PlaybackService : Service() {
     }
 
     override fun onDestroy() {
+        destroyed = true
         mainHandler.removeCallbacks(refreshRunnable)
         PlaybackHub.detach(this)
         unregisterNoisy()
@@ -144,20 +159,43 @@ class PlaybackService : Service() {
         super.onDestroy()
     }
 
-    /** Llamado desde cualquier hilo: agrupa las actualizaciones en el hilo principal. */
+    /** Llamado desde cualquier hilo: agrupa las actualizaciones en el hilo principal (como mucho una cada 300 ms). */
     fun requestRefresh() {
+        if (destroyed) return
         mainHandler.removeCallbacks(refreshRunnable)
-        mainHandler.post(refreshRunnable)
+        val wait = lastRefreshAt + MIN_REFRESH_INTERVAL_MS - SystemClock.uptimeMillis()
+        if (wait > 0) {
+            mainHandler.postDelayed(refreshRunnable, wait)
+        } else {
+            mainHandler.post(refreshRunnable)
+        }
     }
 
     fun stopFromHub() {
         mainHandler.post {
-            exitForeground(removeNotification = true)
+            if (destroyed) return@post
+            mainHandler.removeCallbacks(refreshRunnable)
+            try {
+                exitForeground(removeNotification = true)
+            } catch (e: RuntimeException) {
+                Log.w(TAG, "stopForeground failed", e)
+            }
             stopSelf()
         }
     }
 
     private fun refresh() {
+        if (destroyed) return
+        lastRefreshAt = SystemClock.uptimeMillis()
+        try {
+            refreshUnsafe()
+        } catch (e: RuntimeException) {
+            // Nunca tumbar la app por la notificación (sesión liberada, límites del sistema, bitmaps…).
+            Log.w(TAG, "refresh failed", e)
+        }
+    }
+
+    private fun refreshUnsafe() {
         val now = PlaybackHub.nowPlaying
         val playback = PlaybackHub.playback
 

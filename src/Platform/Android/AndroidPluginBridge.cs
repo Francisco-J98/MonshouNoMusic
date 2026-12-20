@@ -51,6 +51,7 @@ public sealed class AndroidPluginBridge : IDisposable
     private static readonly StringName s_openSettings = AndroidPluginContract.Methods.OpenAppSettings;
 
     private readonly GodotObject _plugin;
+    private readonly AndroidJniThread _jni = new();
     private readonly AppEventHub _events;
     private readonly Lock _pendingLock = new();
     private readonly Dictionary<int, TaskCompletionSource<bool>> _pendingConsents = [];
@@ -79,7 +80,7 @@ public sealed class AndroidPluginBridge : IDisposable
         _plugin.Connect(AndroidPluginContract.Signals.PermissionResult, _onPermission);
         _plugin.Connect(AndroidPluginContract.Signals.ConsentResult, _onConsent);
         _plugin.Connect(AndroidPluginContract.Signals.ServiceStateChanged, _onServiceState);
-        ApiLevel = _plugin.Call(s_getApiLevel).AsInt32();
+        ApiLevel = CallPlugin(s_getApiLevel).AsInt32();
     }
 
     public int ApiLevel { get; }
@@ -97,32 +98,32 @@ public sealed class AndroidPluginBridge : IDisposable
         return new AndroidPluginBridge(Engine.GetSingleton(AndroidPluginContract.SingletonName), events);
     }
 
-    public string GetNativeLibraryDir() => _plugin.Call(s_getNativeLibraryDir).AsString();
+    public string GetNativeLibraryDir() => CallPlugin(s_getNativeLibraryDir).AsString();
 
-    public string GetApkPath() => _plugin.Call(s_getApkPath).AsString();
+    public string GetApkPath() => CallPlugin(s_getApkPath).AsString();
 
     /// <summary>"" si el plugin cargó libe_sqlite3.so desde Java; si no, el error.</summary>
-    public string GetSqliteLoadError() => _plugin.Call(s_getSqliteLoadError).AsString();
+    public string GetSqliteLoadError() => CallPlugin(s_getSqliteLoadError).AsString();
 
-    public bool StartPlaybackService() => _plugin.Call(s_startService).AsBool();
+    public bool StartPlaybackService() => CallPlugin(s_startService).AsBool();
 
-    public void StopPlaybackService() => _plugin.Call(s_stopService);
+    public void StopPlaybackService() => CallPlugin(s_stopService);
 
-    public void SetKeepAudioAlive(bool enabled) => _plugin.Call(s_setKeepAlive, [enabled]);
+    public void SetKeepAudioAlive(bool enabled) => CallPlugin(s_setKeepAlive, [enabled]);
 
     public void UpdateMetadata(string title, string artist, string album, long durationMs, byte[] artwork) =>
-        _plugin.Call(s_updateMetadata, [title, artist, album, durationMs, artwork]);
+        CallPlugin(s_updateMetadata, [title, artist, album, durationMs, artwork]);
 
     public void UpdatePlaybackState(int state, long positionMs, double speed) =>
-        _plugin.Call(s_updateState, [state, positionMs, speed]);
+        CallPlugin(s_updateState, [state, positionMs, speed]);
 
-    public bool RequestAudioFocus() => _plugin.Call(s_requestFocus).AsBool();
+    public bool RequestAudioFocus() => CallPlugin(s_requestFocus).AsBool();
 
-    public void AbandonAudioFocus() => _plugin.Call(s_abandonFocus);
+    public void AbandonAudioFocus() => CallPlugin(s_abandonFocus);
 
-    public void OpenAppSettings() => _plugin.Call(s_openSettings);
+    public void OpenAppSettings() => CallPlugin(s_openSettings);
 
-    public PermissionStatus GetAudioPermissionStatus() => (PermissionStatus)_plugin.Call(s_permissionStatus).AsInt32();
+    public PermissionStatus GetAudioPermissionStatus() => (PermissionStatus)CallPlugin(s_permissionStatus).AsInt32();
 
     public Task<PermissionStatus> RequestAudioPermissionAsync(CancellationToken cancellationToken)
     {
@@ -139,7 +140,7 @@ public sealed class AndroidPluginBridge : IDisposable
         }
 
         cancellationToken.Register(static s => ((TaskCompletionSource<PermissionStatus>)s!).TrySetCanceled(), tcs);
-        int immediate = _plugin.Call(s_requestPermission).AsInt32();
+        int immediate = CallPlugin(s_requestPermission).AsInt32();
         if (immediate == (int)PermissionStatus.Granted)
         {
             CompletePermission(PermissionStatus.Granted);
@@ -153,7 +154,7 @@ public sealed class AndroidPluginBridge : IDisposable
     {
         int requestId = NextRequestId();
         Task<bool> wait = RegisterConsent(requestId, cancellationToken);
-        bool launched = _plugin.Call(forDelete ? s_requestDeleteConsent : s_requestWriteConsent, [contentUris, requestId]).AsBool();
+        bool launched = CallPlugin(forDelete ? s_requestDeleteConsent : s_requestWriteConsent, [contentUris, requestId]).AsBool();
         if (!launched)
         {
             CompleteConsent(requestId, false);
@@ -165,7 +166,7 @@ public sealed class AndroidPluginBridge : IDisposable
     /// <summary>Devuelve (id, contentUri) de MediaStore para una ruta, o (0, null) si no está indexada.</summary>
     public (long Id, string? Uri) FindMediaStoreEntry(string path)
     {
-        string json = _plugin.Call(s_findEntry, [path]).AsString();
+        string json = CallPlugin(s_findEntry, [path]).AsString();
         if (string.IsNullOrEmpty(json))
         {
             return (0, null);
@@ -185,23 +186,23 @@ public sealed class AndroidPluginBridge : IDisposable
         }
     }
 
-    public string GetMediaPath(string contentUri) => _plugin.Call(s_getMediaPath, [contentUri]).AsString();
+    public string GetMediaPath(string contentUri) => CallPlugin(s_getMediaPath, [contentUri]).AsString();
 
-    public int DeleteMedia(string contentUri, int requestId) => _plugin.Call(s_deleteMedia, [contentUri, requestId]).AsInt32();
+    public int DeleteMedia(string contentUri, int requestId) => CallPlugin(s_deleteMedia, [contentUri, requestId]).AsInt32();
 
-    public int RenameMedia(string contentUri, string newDisplayName, int requestId) => _plugin.Call(s_renameMedia, [contentUri, newDisplayName, requestId]).AsInt32();
+    public int RenameMedia(string contentUri, string newDisplayName, int requestId) => CallPlugin(s_renameMedia, [contentUri, newDisplayName, requestId]).AsInt32();
 
-    public int MoveMedia(string contentUri, string destinationDirectory, int requestId) => _plugin.Call(s_moveMedia, [contentUri, destinationDirectory, requestId]).AsInt32();
+    public int MoveMedia(string contentUri, string destinationDirectory, int requestId) => CallPlugin(s_moveMedia, [contentUri, destinationDirectory, requestId]).AsInt32();
 
     /// <summary>Sustituye el contenido del elemento MediaStore por el fichero local indicado (modo "rwt").</summary>
-    public int OverwriteMedia(string contentUri, string sourcePath, int requestId) => _plugin.Call(s_overwriteMedia, [contentUri, sourcePath, requestId]).AsInt32();
+    public int OverwriteMedia(string contentUri, string sourcePath, int requestId) => CallPlugin(s_overwriteMedia, [contentUri, sourcePath, requestId]).AsInt32();
 
-    public void ScanFiles(string[] paths) => _plugin.Call(s_scanFiles, [paths]);
+    public void ScanFiles(string[] paths) => CallPlugin(s_scanFiles, [paths]);
 
-    public string GetStorageVolumesJson() => OnMainThread(() => _plugin.Call(s_getVolumes).AsString());
+    public string GetStorageVolumesJson() => OnMainThread(() => CallPlugin(s_getVolumes).AsString());
 
     /// <summary>Página del índice de audio de MediaStore: JSON <c>[{"id","path","size","modified","duration"}]</c>.</summary>
-    public string QueryMediaStoreAudio(int offset, int limit) => OnMainThread(() => _plugin.Call(s_queryAudio, [offset, limit]).AsString());
+    public string QueryMediaStoreAudio(int offset, int limit) => OnMainThread(() => CallPlugin(s_queryAudio, [offset, limit]).AsString());
 
     /// <summary>
     /// Hilo principal de Godot para las llamadas que se hacen desde el escáner o el arranque (hilos del pool).
@@ -236,8 +237,22 @@ public sealed class AndroidPluginBridge : IDisposable
             return tcs.Task.Result;
         }
 
-        Logger.Warning(LogCategory.Platform, "El hilo principal no atendió la llamada al plugin en 10 s: se llama desde el hilo actual.");
-        return call();
+        Logger.Warning(LogCategory.Platform, "El hilo principal no atendió la llamada al plugin en 10 s: se llama desde el hilo JNI.");
+        return AndroidJniThread.MustMarshal ? _jni.Invoke(call) : call();
+    }
+
+    /// <summary>
+    /// Llama al plugin. Desde un hilo del pool la llamada pasa al hilo JNI dedicado (ver <see cref="AndroidJniThread"/>);
+    /// desde el hilo principal, el de audio u otros hilos propios va directa.
+    /// </summary>
+    private Variant CallPlugin(StringName method, params Variant[] args)
+    {
+        if (!AndroidJniThread.MustMarshal)
+        {
+            return _plugin.Call(method, args);
+        }
+
+        return _jni.Invoke(() => _plugin.Call(method, args));
     }
 
     public int NextRequestId() => Interlocked.Increment(ref _nextRequestId) & 0xFFFF;
@@ -332,6 +347,7 @@ public sealed class AndroidPluginBridge : IDisposable
         }
 
         _disposed = true;
+        _jni.Dispose();
         if (GodotObject.IsInstanceValid(_plugin))
         {
             _plugin.Disconnect(AndroidPluginContract.Signals.MediaCommand, _onMediaCommand);

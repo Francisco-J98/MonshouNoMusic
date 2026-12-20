@@ -51,6 +51,15 @@ public sealed class AudioEngine : IAudioEngine
     /// </summary>
     private const double ManagedTargetLeadSeconds = 0.1;
 
+    /// <summary>Sin mezclas durante este tiempo, el driver de audio se considera detenido (Android en pausa).</summary>
+    private const double MixStallThresholdSeconds = 0.3;
+
+    /// <summary>
+    /// Cada cuánto se consulta <c>AudioServer.GetTimeSinceLastMix</c>. Esa llamada toma el cerrojo del driver y,
+    /// en OpenSL, la mezcla que coincide con ella sale en silencio: se consulta pocas veces por segundo.
+    /// </summary>
+    private const double MixStallPollSeconds = 0.1;
+
     private readonly AudioOutputGraph _graph;
     private readonly DecodeWorker _decodeWorker;
     private readonly AppEventHub? _events;
@@ -80,6 +89,19 @@ public sealed class AudioEngine : IAudioEngine
     private bool _muted;
     private float _appliedBusVolume = -1f;
     private bool _appliedMute;
+
+    // ---- Carga de la pista pedida (1.0.7): una sola carga en curso; las pulsaciones intermedias se descartan ----
+    private bool _playLoadBusy;
+    private Track? _pendingPlayTrack;
+    private double _pendingPlayStart;
+    private int _pendingPlayRequest;
+
+    // ---- Reloj de audio (1.0.7) ----
+    private double _audioClock;
+    private double _clockWall = -1;
+    private double _nextStallPoll;
+    private bool _mixStalled;
+    private long _stallCount;
 
     public AudioEngine(AudioOutputGraph graph, DecodeWorker decodeWorker, AppEventHub? events)
     {
@@ -211,6 +233,7 @@ public sealed class AudioEngine : IAudioEngine
             try
             {
                 double now = MonotonicClock.ToSeconds(MonotonicClock.Now());
+                AdvanceAudioClock(now);
                 ProcessCommands(now);
                 if (_state == PlaybackState.Playing || _pausing || (_state == PlaybackState.Loading && _outgoing is not null))
                 {
@@ -323,17 +346,67 @@ public sealed class AudioEngine : IAudioEngine
             }
 
             SetState(PlaybackState.Loading, ErrorCode.None);
+
+            if (_playLoadBusy)
+            {
+                // Ya hay una pista cargándose: solo importa la última pulsación. Antes cada «Siguiente» lanzaba
+                // su propia carga (fichero entero en memoria) y una ráfaga de pulsaciones agotaba la RAM del móvil.
+                _pendingPlayTrack = track;
+                _pendingPlayStart = startSeconds;
+                _pendingPlayRequest = requestId;
+                return;
+            }
+
+            _playLoadBusy = true;
         }
 
+        StartLoadJob(track, startSeconds, isNext, requestId);
+    }
+
+    private void StartLoadJob(Track track, double startSeconds, bool isNext, int requestId)
+    {
         var job = new LoadJob(this, track, startSeconds, isNext, requestId, _settings);
         ThreadPool.UnsafeQueueUserWorkItem(static j => j.Run(), job, preferLocal: false);
     }
+
+    /// <summary>Terminó la carga de la pista pedida: lanza la última que se pidió mientras tanto.</summary>
+    private void OnPlayLoadCompleted()
+    {
+        _playLoadBusy = false;
+        Track? pending = _pendingPlayTrack;
+        if (pending is null)
+        {
+            return;
+        }
+
+        _pendingPlayTrack = null;
+        if (_pendingPlayRequest != _playRequestId)
+        {
+            return; // superada por una pausa o una parada
+        }
+
+        _playLoadBusy = true;
+        StartLoadJob(pending, _pendingPlayStart, isNext: false, _pendingPlayRequest);
+    }
+
+    private void DropPendingPlay() => _pendingPlayTrack = null;
 
     private sealed class LoadJob(AudioEngine engine, Track track, double startSeconds, bool isNext, int requestId, AudioSettings settings)
     {
         public void Run()
         {
-            Result<Voice> result = engine.CreateVoice(track, startSeconds, settings);
+            Result<Voice> result;
+            try
+            {
+                result = engine.CreateVoice(track, startSeconds, settings);
+            }
+            catch (Exception ex)
+            {
+                // Un hilo del pool con una excepción sin capturar cierra el proceso entero.
+                Logger.Exception(LogCategory.Audio, ex, "Carga de pista");
+                result = Result<Voice>.Fail(ErrorCode.DecoderFailure, ex.Message);
+            }
+
             if (result.IsSuccess)
             {
                 engine.Enqueue(new EngineCommand { Kind = EngineCommandKind.VoiceLoaded, Voice = result.Value, RequestId = requestId, Flag = isNext, Seconds = startSeconds });
@@ -437,6 +510,7 @@ public sealed class AudioEngine : IAudioEngine
             return;
         }
 
+        OnPlayLoadCompleted();
         if (requestId != _playRequestId)
         {
             ReleaseVoice(voice);
@@ -458,6 +532,11 @@ public sealed class AudioEngine : IAudioEngine
     private void OnVoiceFailed(Track track, ErrorCode error, int requestId, bool isNext)
     {
         Logger.Log(LogLevel.Warning, LogCategory.Audio, $"No se pudo cargar la pista ({error}): {track.Location.FilePath}");
+        if (!isNext)
+        {
+            OnPlayLoadCompleted();
+        }
+
         if (isNext ? requestId != _nextRequestId : requestId != _playRequestId)
         {
             return;
@@ -496,7 +575,7 @@ public sealed class AudioEngine : IAudioEngine
             float db = AudioMath.LinearToDb(gain);
             voice.PolyId = _graph.Polyphonic.PlayStream(voice.NativeStream!, (float)voice.ClockOffset, db, 1f, AudioServer.PlaybackType.Stream, AudioBusNames.Music);
             voice.LastAppliedDb = db;
-            voice.ClockStart = MonotonicClock.Now();
+            voice.ClockStart = _audioClock;
             if (voice.PolyId == Voice.InvalidPolyId)
             {
                 Logger.Error(LogCategory.Audio, "El reproductor polifónico rechazó la voz (sin voces libres).");
@@ -517,6 +596,7 @@ public sealed class AudioEngine : IAudioEngine
             if (_state == PlaybackState.Loading)
             {
                 _playRequestId++;
+                DropPendingPlay();
                 ReleaseVoice(_outgoing); // pista anterior aún en su fundido de salto
                 _outgoing = null;
                 SetState(PlaybackState.Stopped, ErrorCode.None);
@@ -705,6 +785,7 @@ public sealed class AudioEngine : IAudioEngine
     private void HardStop(ErrorCode error)
     {
         _playRequestId++;
+        DropPendingPlay();
         _nextRequestId++;
         StopAllVoices();
         SetState(error == ErrorCode.None ? PlaybackState.Stopped : PlaybackState.Error, error);
@@ -887,7 +968,7 @@ public sealed class AudioEngine : IAudioEngine
         return v.FramesSubmitted - buffered;
     }
 
-    private static double GetPosition(Voice v)
+    private double GetPosition(Voice v)
     {
         if (v.IsNative)
         {
@@ -896,7 +977,7 @@ public sealed class AudioEngine : IAudioEngine
                 return v.ClockOffset;
             }
 
-            return v.ClockOffset + MonotonicClock.SecondsSince(v.ClockStart);
+            return v.ClockOffset + Math.Max(0, _audioClock - v.ClockStart);
         }
 
         long consumed = Math.Max(0, ConsumedSinceStart(v));
@@ -1104,6 +1185,62 @@ public sealed class AudioEngine : IAudioEngine
             _appliedMute = _muted;
         }
     }
+
+    /// <summary>
+    /// Avanza el reloj de audio con el reloj de pared salvo cuando el driver deja de mezclar. Android pausa el
+    /// driver de Godot al bloquear la pantalla o salir de la app (<c>GodotLib.focusout</c>) hasta que el plugin
+    /// lo reactiva; durante ese hueco las voces nativas no avanzan, así que su posición tampoco debe hacerlo.
+    /// Sin asignaciones.
+    /// </summary>
+    private void AdvanceAudioClock(double now)
+    {
+        if (_clockWall < 0)
+        {
+            _clockWall = now;
+            return;
+        }
+
+        double dt = now - _clockWall;
+        _clockWall = now;
+        if (dt <= 0)
+        {
+            return;
+        }
+
+        if (now >= _nextStallPoll)
+        {
+            _nextStallPoll = now + MixStallPollSeconds;
+            double sinceMix = AudioServer.GetTimeSinceLastMix();
+            if (double.IsFinite(sinceMix) && sinceMix > MixStallThresholdSeconds && sinceMix < 86400)
+            {
+                if (!_mixStalled)
+                {
+                    // Lo contado desde la última mezcla real no ha sonado: se descuenta.
+                    _mixStalled = true;
+                    _stallCount++;
+                    _audioClock = Math.Max(0, _audioClock + dt - sinceMix);
+                }
+
+                return;
+            }
+
+            if (_mixStalled)
+            {
+                // El driver volvió a mezclar hace sinceMix segundos.
+                _mixStalled = false;
+                _audioClock += Math.Clamp(sinceMix, 0, dt);
+                return;
+            }
+        }
+
+        if (!_mixStalled)
+        {
+            _audioClock += dt;
+        }
+    }
+
+    /// <summary>Veces que se detectó el driver de audio detenido (diagnóstico).</summary>
+    public long AudioStallCount => Interlocked.Read(ref _stallCount);
 
     private void PublishSnapshot(double now)
     {

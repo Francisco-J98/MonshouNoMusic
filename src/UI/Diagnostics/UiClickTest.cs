@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Threading.Tasks;
 using Godot;
+using MonshouNoMusic.App;
 using MonshouNoMusic.Core.Contracts.Storage;
 using MonshouNoMusic.Core.Domain;
 using MonshouNoMusic.Core.Logging;
@@ -255,6 +256,88 @@ public partial class UiClickTest : Node
         Section.Library, Section.Playlists, Section.Queue, Section.Lyrics,
         Section.Visualizer, Section.Equalizer, Section.Settings,
     ];
+
+    private async Task CheckEmptyLibraryCentered(string where, int width)
+    {
+        NavigationController navigation = _shell!.Navigation!;
+        navigation.ShowSection(Section.Library);
+        await Frames(6);
+        if (navigation.Current is not LibraryView library)
+        {
+            Check(false, $"{where}: biblioteca visible");
+            return;
+        }
+
+        Control empty = library.EmptyState;
+        bool wasVisible = empty.Visible;
+        empty.Visible = true;
+        await Frames(6);
+        Control? stack = empty.GetParent() as Control;
+        string? offender = FindHorizontalOverflow(empty, width);
+        Check(offender is null, $"{where}: el aviso de biblioteca vacía cabe a lo ancho{(offender is null ? string.Empty : " (se sale: " + offender + ")")}");
+        BaseButton? go = FindButton(empty, "Ir a Ajustes");
+        if (go is not null && stack is not null)
+        {
+            Rect2 area = stack.GetGlobalRect();
+            Rect2 r = go.GetGlobalRect();
+            float offset = Math.Abs(r.GetCenter().X - area.GetCenter().X);
+            Check(r.Position.X >= area.Position.X - 1 && r.End.X <= area.End.X + 1 && offset < 4,
+                $"{where}: «Ir a Ajustes» centrado y entero (x={r.Position.X:0}–{r.End.X:0} en {area.Position.X:0}–{area.End.X:0})");
+        }
+        else
+        {
+            Check(false, $"{where}: botón «Ir a Ajustes» encontrado");
+        }
+
+        string captureDir = OS.GetEnvironment("MNM_CAPTURE_DIR");
+        if (captureDir.Length > 0)
+        {
+            RenderingServer.ForceDraw();
+            GetViewport().GetTexture().GetImage().SavePng(Path.Join(captureDir, $"biblioteca_vacia_{width}.png"));
+        }
+
+        empty.Visible = wasVisible;
+        await Frames(2);
+    }
+
+    private async Task RapidNextTaps(UiContext ui)
+    {
+        var playback = ui.Playback;
+        if (playback is null)
+        {
+            Check(false, "ráfaga de «Siguiente»: reproductor disponible");
+            return;
+        }
+
+        var engine = AppBootstrap.Instance!.Services.Get<MonshouNoMusic.Core.Contracts.Audio.IAudioEngine>();
+        if (engine.State != PlaybackState.Playing)
+        {
+            playback.TogglePlayPause();
+            await WaitFor(() => engine.State == PlaybackState.Playing, 5);
+        }
+
+        BaseButton? next = FindButton(_shell!, "Siguiente");
+        if (next is null)
+        {
+            Check(false, "ráfaga de «Siguiente»: botón encontrado");
+            return;
+        }
+
+        int fired = 0;
+        Action onPressed = () => fired++;
+        next.Pressed += onPressed;
+        for (int i = 0; i < 30; i++)
+        {
+            await Tap(next.GetGlobalRect().GetCenter());
+        }
+
+        next.Pressed -= onPressed;
+        bool settled = await WaitFor(() => engine.State == PlaybackState.Playing && engine.Snapshot.PositionSeconds > 0.2
+                                           && engine.Snapshot.CurrentTrack == playback.Queue.Current, 8);
+        Check(fired >= 25 && settled, $"ráfaga de 30 toques en «Siguiente»: sigue sonando la pista de la cola ({fired} pulsaciones, estado {engine.State}, suena {engine.Snapshot.CurrentTrack.Value}, cola {playback.Queue.Current.Value})");
+        playback.Pause();
+        await Frames(4);
+    }
 
     /// <summary>
     /// Busca el primer control visible cuyo borde derecho sobrepasa el ancho de la ventana. Lo que
@@ -676,6 +759,21 @@ public partial class UiClickTest : Node
             {
                 Check(false, "vertical: fila tocable encontrada");
             }
+
+            // 1.0.7: el aviso de biblioteca vacía (texto y «Ir a Ajustes») se salía por la derecha en el S25 Ultra.
+            await CheckEmptyLibraryCentered("vertical 360 dp", window.Size.X);
+            window.Size = new Vector2I(891, 411);
+            await Frames(10);
+            _shell.ApplyLayout(AppLayout.Landscape);
+            await Frames(10);
+            await CheckEmptyLibraryCentered("apaisado 891×411", window.Size.X);
+            window.Size = new Vector2I(360, 780);
+            await Frames(10);
+            _shell.ApplyLayout(AppLayout.Portrait);
+            await Frames(10);
+
+            // 1.0.7: «Siguiente» pulsado muchas veces seguidas (cerraba la app en el móvil).
+            await RapidNextTaps(ui);
 
             window.Size = new Vector2I(1280, 800);
             await Frames(10);

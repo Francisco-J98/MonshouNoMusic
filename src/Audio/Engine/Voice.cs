@@ -51,8 +51,13 @@ internal sealed class Voice : IDisposable
     /// <summary>Segundos de la pista en el instante <see cref="ClockStart"/>.</summary>
     public double ClockOffset;
 
-    /// <summary>Marca monotónica del arranque de la voz nativa.</summary>
-    public long ClockStart;
+    /// <summary>
+    /// Reloj de audio del motor (segundos realmente mezclados, ver <c>AudioEngine.AdvanceAudioClock</c>) en el
+    /// arranque de la voz nativa. Antes era una marca del reloj de pared: si Android pausaba el driver de audio
+    /// (bloqueo/desbloqueo de pantalla) la posición seguía avanzando sin sonido y la pista se cambiaba antes de
+    /// terminar, desincronizando la app y la notificación.
+    /// </summary>
+    public double ClockStart;
 
     public float LastAppliedDb = float.NaN;
 

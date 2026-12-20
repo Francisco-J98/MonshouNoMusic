@@ -72,6 +72,9 @@ public sealed partial class LibraryView : PageView,
 
     public TrackListSource? Tracks => _tracks;
 
+    /// <summary>Aviso de biblioteca vacía (pruebas de maquetación).</summary>
+    internal Control EmptyState => _empty;
+
     protected override void Build()
     {
         UiContext? ui = Ui;
@@ -124,13 +127,20 @@ public sealed partial class LibraryView : PageView,
         stack.AddChild(_tracksList);
         stack.AddChild(_groupsList);
 
-        _empty.SetAnchorsPreset(LayoutPreset.Center);
+        // Estado vacío: ocupa toda la pila y centra su contenido con márgenes. Antes se anclaba al centro
+        // con SetAnchorsPreset(Center) y crecía solo hacia la derecha, así que en un móvil el texto y el
+        // botón «Ir a Ajustes» se salían por el borde derecho (S25 Ultra, 1.0.6).
+        _empty.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
         _empty.Alignment = BoxContainer.AlignmentMode.Center;
+        _empty.AddThemeConstantOverride(ThemeNames.Separation, 16);
         Label emptyText = UiFactory.Paragraph("Tu biblioteca está vacía.\nAñade carpetas con música en Ajustes → Carpetas.", ThemeNames.SubtitleLabel);
         emptyText.HorizontalAlignment = HorizontalAlignment.Center;
-        emptyText.CustomMinimumSize = new Vector2(280, 0);
-        _empty.AddChild(emptyText);
-        _empty.AddChild(UiFactory.Button("Ir a Ajustes", () => Ui?.Navigation?.ShowSection(Section.Settings), ThemeNames.AccentButton));
+        emptyText.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        _empty.AddChild(UiFactory.Margin(emptyText, 24, 0, 24, 0));
+        Button goSettings = UiFactory.Button("Ir a Ajustes", () => Ui?.Navigation?.ShowSection(Section.Settings), ThemeNames.AccentButton);
+        goSettings.SizeFlagsHorizontal = SizeFlags.ShrinkCenter;
+        goSettings.CustomMinimumSize = new Vector2(200, 48);
+        _empty.AddChild(goSettings);
         _empty.Visible = false;
         stack.AddChild(_empty);
 

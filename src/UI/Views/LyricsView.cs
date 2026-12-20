@@ -54,8 +54,14 @@ public sealed partial class LyricsView : PageView, IEventListener<LyricsChangedE
         _scroll.SizeFlagsVertical = SizeFlags.ExpandFill;
         _scroll.AddChild(UiFactory.Margin(_lines, 24, 24, 24, 160));
         root.AddChild(_scroll);
-        _state.SetAnchorsPreset(LayoutPreset.Center);
-        _state.GrowHorizontal = GrowDirection.Both;
+        // Ocupa la vista entera y centra el texto con ajuste de línea: anclado al centro sin ancho fijo se
+        // salía por los lados con mensajes largos en vertical.
+        _state.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
+        _state.OffsetLeft = 24;
+        _state.OffsetRight = -24;
+        _state.VerticalAlignment = VerticalAlignment.Center;
+        _state.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        _state.MouseFilter = MouseFilterEnum.Ignore;
         AddChild(_state);
         _scroll.GuiInput += e =>
         {

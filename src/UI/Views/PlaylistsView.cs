@@ -58,9 +58,13 @@ public sealed partial class PlaylistsView : PageView, IEventListener<PlaylistCha
         stack.AddChild(_list);
         _empty.Text = "Aún no tienes playlists.";
         _empty.ThemeTypeVariation = ThemeNames.SubtitleLabel;
-        _empty.SetAnchorsPreset(LayoutPreset.Center);
+        _empty.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
+        _empty.OffsetLeft = 24;
+        _empty.OffsetRight = -24;
         _empty.HorizontalAlignment = HorizontalAlignment.Center;
-        _empty.GrowHorizontal = GrowDirection.Both;
+        _empty.VerticalAlignment = VerticalAlignment.Center;
+        _empty.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        _empty.MouseFilter = MouseFilterEnum.Ignore;
         stack.AddChild(_empty);
 
         _list.Setup(this, static () => new PlaylistRow());

@@ -1,4 +1,4 @@
-# Monshou No Music 1.0.6 — Reproductor de música offline (Godot 4.8 .NET)
+# Monshou No Music 1.0.7 — Reproductor de música offline (Godot 4.8 .NET)
 
 Proyecto Godot 4.8 (.NET 10, C# 14) con renderer **Compatibility** (`gl_compatibility`) para
 Windows, Linux, macOS y Android.

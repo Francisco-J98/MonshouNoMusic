@@ -317,18 +317,33 @@ class MonshouNoMusicPlugin(godot: Godot) : GodotPlugin(godot) {
         return true
     }
 
+    /**
+     * Decodifica la carátula a como mucho [MAX_ARTWORK_PX] por lado. Antes solo se submuestreaba por potencias
+     * de 2, y una carátula de 1000 px llegaba entera (4 MB por bitmap) a la notificación y a la sesión.
+     */
     private fun decodeArtwork(bytes: ByteArray): Bitmap? {
         if (bytes.isEmpty()) return null
         return try {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
             var sample = 1
             while (bounds.outWidth / (sample * 2) >= MAX_ARTWORK_PX && bounds.outHeight / (sample * 2) >= MAX_ARTWORK_PX) {
                 sample *= 2
             }
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+            val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+                ?: return null
+            val longest = maxOf(decoded.width, decoded.height)
+            if (longest <= MAX_ARTWORK_PX) return decoded
+            val scale = MAX_ARTWORK_PX.toFloat() / longest
+            val scaled = Bitmap.createScaledBitmap(decoded, (decoded.width * scale).toInt().coerceAtLeast(1), (decoded.height * scale).toInt().coerceAtLeast(1), true)
+            if (scaled !== decoded) decoded.recycle()
+            scaled
         } catch (e: OutOfMemoryError) {
             Log.w(TAG, "Artwork too large")
+            null
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "Artwork decode failed: ${e.message}")
             null
         }
     }
