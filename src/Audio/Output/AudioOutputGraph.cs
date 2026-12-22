@@ -16,7 +16,7 @@ namespace MonshouNoMusic.Audio.Output;
 /// thread-safe (<see cref="AudioStreamPlaybackPolyphonic"/> y <see cref="AudioStreamGeneratorPlayback"/>),
 /// por lo que no necesita el bucle principal y sigue funcionando en segundo plano en Android.
 /// </summary>
-public sealed class AudioOutputGraph : IDisposable
+public sealed class AudioOutputGraph : IDisposable, Core.Contracts.Audio.IPlaybackSpeedControl
 {
     /// <summary>
     /// Frecuencias con canal gestionado propio (cubren prácticamente todo el FLAC existente). Las
@@ -29,11 +29,15 @@ public sealed class AudioOutputGraph : IDisposable
 
     private readonly ManagedOutputChannel[] _channels;
     private const int ShutdownDrainMilliseconds = 150;
+    private readonly AudioEffectPitchShift _pitch;
     private bool _disposed;
+    private float _appliedSpeed = 1f;
+    private bool _appliedPreserve;
 
     private AudioOutputGraph(int busIndex, AudioStreamPlayer polyPlayer, AudioStreamPlaybackPolyphonic poly, ManagedOutputChannel[] channels,
-        AudioEffectAmplify preamp, AudioEffectEQ10 equalizer, AudioEffectSpectrumAnalyzer spectrum)
+        AudioEffectAmplify preamp, AudioEffectEQ10 equalizer, AudioEffectSpectrumAnalyzer spectrum, AudioEffectPitchShift pitch)
     {
+        _pitch = pitch;
         MusicBusIndex = busIndex;
         PolyphonicPlayer = polyPlayer;
         Polyphonic = poly;
@@ -55,6 +59,44 @@ public sealed class AudioOutputGraph : IDisposable
     public AudioEffectEQ10 Equalizer { get; }
 
     public AudioEffectSpectrumAnalyzer Spectrum { get; }
+
+    /// <summary>
+    /// Velocidad de reproducción: todos los reproductores cambian su <c>PitchScale</c> (más rápido = más agudo)
+    /// y, si se pide conservar el tono, un <see cref="AudioEffectPitchShift"/> al final del bus lo devuelve a
+    /// su sitio. A velocidad normal el efecto queda desactivado y no cuesta nada. Solo hilo principal.
+    /// </summary>
+    public void ApplySpeed(float speed, bool preservePitch)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        speed = Core.Domain.AudioSettings.ClampSpeed(speed);
+        if (speed == _appliedSpeed && preservePitch == _appliedPreserve)
+        {
+            return;
+        }
+
+        _appliedSpeed = speed;
+        _appliedPreserve = preservePitch;
+        if (GodotObject.IsInstanceValid(PolyphonicPlayer))
+        {
+            PolyphonicPlayer.PitchScale = speed;
+        }
+
+        foreach (ManagedOutputChannel channel in _channels)
+        {
+            if (GodotObject.IsInstanceValid(channel.Player))
+            {
+                channel.Player.PitchScale = speed;
+            }
+        }
+
+        bool correct = preservePitch && MathF.Abs(speed - 1f) > 0.001f;
+        _pitch.PitchScale = correct ? 1f / speed : 1f;
+        AudioServer.SetBusEffectEnabled(MusicBusIndex, AudioBusNames.PitchEffectIndex, correct);
+    }
 
     /// <summary>Canal gestionado para una frecuencia, o null si no existe.</summary>
     public ManagedOutputChannel? GetChannel(int sampleRate)
@@ -96,7 +138,10 @@ public sealed class AudioOutputGraph : IDisposable
         AudioServer.AddBusEffect(bus, eq, AudioBusNames.EqualizerEffectIndex);
         AudioServer.AddBusEffect(bus, limiter, AudioBusNames.LimiterEffectIndex);
         AudioServer.AddBusEffect(bus, spectrum, AudioBusNames.SpectrumEffectIndex);
+        var pitch = new AudioEffectPitchShift { PitchScale = 1f, Oversampling = 4, FftSize = AudioEffectPitchShift.FftSizeEnum.Size2048 };
+        AudioServer.AddBusEffect(bus, pitch, AudioBusNames.PitchEffectIndex);
         AudioServer.SetBusEffectEnabled(bus, AudioBusNames.EqualizerEffectIndex, false);
+        AudioServer.SetBusEffectEnabled(bus, AudioBusNames.PitchEffectIndex, false);
 
         var polyStream = new AudioStreamPolyphonic { Polyphony = 6 };
         AudioStreamPlayer polyPlayer = CreatePlayer(host, "NativeVoices", polyStream);
@@ -118,7 +163,7 @@ public sealed class AudioOutputGraph : IDisposable
         }
 
         Logger.Log(LogLevel.Info, LogCategory.Audio, $"Grafo de audio listo: bus Music={bus}, mezcla={AudioServer.GetMixRate()} Hz, latencia={AudioServer.GetOutputLatency() * 1000:F0} ms, canales gestionados={channels.Length}");
-        return new AudioOutputGraph(bus, polyPlayer, poly, channels, preamp, eq, spectrum);
+        return new AudioOutputGraph(bus, polyPlayer, poly, channels, preamp, eq, spectrum, pitch);
     }
 
     /// <summary>Detiene los reproductores y libera streams/playbacks. Solo hilo principal, tras parar el motor.</summary>

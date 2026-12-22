@@ -12,7 +12,7 @@ config_version=5
 
 config/name="Monshou No Music"
 config/description="Monshou No Music: reproductor de música offline de alto rendimiento (Godot 4.8 .NET)."
-config/version="1.0.7"
+config/version="1.1.0"
 run/main_scene="res://scenes/Main.tscn"
 config/features=PackedStringArray("4.8", "C#", "GL Compatibility")
 run/low_processor_mode=true

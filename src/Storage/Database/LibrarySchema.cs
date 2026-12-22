@@ -7,7 +7,7 @@ namespace MonshouNoMusic.Storage.Database;
 /// </summary>
 internal static class LibrarySchema
 {
-    public const int CurrentVersion = 1;
+    public const int CurrentVersion = 2;
 
     public const string ConnectionPragmas =
         "PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY; PRAGMA busy_timeout=5000; PRAGMA cache_size=-8000;";
@@ -89,4 +89,36 @@ internal static class LibrarySchema
         ) WITHOUT ROWID;
         CREATE INDEX IF NOT EXISTS ix_playlist_items_track ON playlist_items(track_id);
         """;
+
+    /// <summary>
+    /// v2 (1.1.0): historial de reproducciones para las estadísticas por periodo y posición guardada de las
+    /// pistas largas. El historial se siembra con la última reproducción conocida de cada pista para que la
+    /// pantalla no nazca vacía. Solo añade tablas: una base v1 se actualiza sin tocar sus datos.
+    /// </summary>
+    public const string V2 = """
+        CREATE TABLE IF NOT EXISTS play_history(
+            id         INTEGER PRIMARY KEY,
+            track_id   INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+            played_utc INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS ix_play_history_time  ON play_history(played_utc);
+        CREATE INDEX IF NOT EXISTS ix_play_history_track ON play_history(track_id);
+
+        INSERT INTO play_history(track_id, played_utc)
+            SELECT id, last_played FROM tracks
+            WHERE last_played IS NOT NULL AND play_count > 0;
+
+        CREATE TABLE IF NOT EXISTS track_resume(
+            track_id    INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
+            position_ms INTEGER NOT NULL,
+            updated_utc INTEGER NOT NULL
+        ) WITHOUT ROWID;
+        """;
+
+    /// <summary>
+    /// Carpeta de una pista: la ruta hasta la última barra incluida, siempre con «/». SQLite no tiene
+    /// «última aparición de»: <c>rtrim(ruta, ruta-sin-barras)</c> quita por la derecha todo lo que no es barra.
+    /// </summary>
+    public const string DirectoryExpr =
+        "rtrim(replace(t.path, char(92), '/'), replace(replace(t.path, char(92), '/'), '/', ''))";
 }

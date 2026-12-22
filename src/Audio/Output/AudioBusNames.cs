@@ -13,4 +13,7 @@ public static class AudioBusNames
     public const int EqualizerEffectIndex = 1;
     public const int LimiterEffectIndex = 2;
     public const int SpectrumEffectIndex = 3;
+
+    /// <summary>Corrección de tono al cambiar la velocidad (desactivado a velocidad normal).</summary>
+    public const int PitchEffectIndex = 4;
 }

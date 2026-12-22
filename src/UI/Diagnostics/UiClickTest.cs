@@ -4,6 +4,7 @@ using System.IO;
 using System.Threading.Tasks;
 using Godot;
 using MonshouNoMusic.App;
+using MonshouNoMusic.Audio.Engine;
 using MonshouNoMusic.Core.Contracts.Storage;
 using MonshouNoMusic.Core.Domain;
 using MonshouNoMusic.Core.Logging;
@@ -344,6 +345,152 @@ public partial class UiClickTest : Node
     /// queda dentro de un <see cref="ScrollContainer"/> con desplazamiento horizontal se ignora
     /// (desbordar ahí es intencionado).
     /// </summary>
+    private async Task CheckFeatures110(UiContext ui, int width)
+    {
+        NavigationController navigation = _shell!.Navigation!;
+        PlaybackController playback = ui.Playback!;
+
+        // ---- Carpetas
+        navigation.ShowSection(Section.Library);
+        await Frames(5);
+        Check(await ClickButton("Carpetas"), "carpetas: pestaña Carpetas");
+        GroupCell? folder = null;
+        Check(await WaitFor(() => (folder = FindFirst<GroupCell>(_shell, c => c.IsVisibleInTree() && c.BoundIndex >= 0)) is not null, 10), "carpetas: se listan las carpetas con música");
+        string? offender = FindHorizontalOverflow(_shell, width);
+        Check(offender is null, $"vertical 360 dp: Carpetas cabe a lo ancho{(offender is null ? string.Empty : " (se sale: " + offender + ")")}");
+        if (folder is not null)
+        {
+            await Tap(folder.GetGlobalRect().GetCenter());
+            Check(await WaitFor(() => navigation.Current is TrackListPage p && FindFirst<TrackRow>(p, r => r.IsVisibleInTree() && r.BoundIndex >= 0) is not null, 10), "carpetas: tocar una carpeta muestra sus canciones");
+            if (navigation.Current is TrackListPage)
+            {
+                navigation.Back();
+                await Frames(6);
+            }
+        }
+
+        Check(await ClickButton("Canciones"), "carpetas: volver a Canciones");
+
+        // ---- Estadísticas
+        navigation.ShowSection(Section.Settings);
+        await Frames(6);
+        var stats = new StatsView();
+        navigation.Push(stats);
+        Check(await WaitFor(() => stats.Shown is not null, 10), "estadísticas: se calculan");
+        await Frames(6);
+        Check(stats.Shown is { LibraryTracks: > 0 }, $"estadísticas: cuenta la biblioteca ({stats.Shown?.LibraryTracks} canciones, {stats.Shown?.Plays} reproducciones)");
+        offender = FindHorizontalOverflow(_shell, width);
+        Check(offender is null, $"vertical 360 dp: Estadísticas cabe a lo ancho{(offender is null ? string.Empty : " (se sale: " + offender + ")")}");
+        stats.SetPeriod(StatsPeriod.AllTime);
+        Check(await WaitFor(() => stats.Shown is { Period: StatsPeriod.AllTime }, 10), "estadísticas: cambiar de periodo");
+        Check(stats.Shown is { Plays: > 0, TopTracks.Count: > 0 }, "estadísticas: «Todo» muestra lo ya reproducido en esta prueba");
+        navigation.Back();
+        await Frames(6);
+
+        // ---- Temporizador de apagado
+        PlaybackExtras.ShowSleepTimer(ui);
+        await Frames(4);
+        Check(ui.Dialogs is { IsOpen: true }, "temporizador: se abre el diálogo");
+        Check(await ClickButton("Al terminar esta canción"), "temporizador: opción «Al terminar esta canción»");
+        Check(playback.SleepTimer.Mode == SleepTimerMode.EndOfTrack, "temporizador: queda en fin de canción");
+        Check(ReferenceEquals(PlaybackExtras.SleepButtonText(ui), PlaybackExtras.SleepEndOfTrackText), "temporizador: el botón lo indica");
+        PlaybackExtras.ShowSleepTimer(ui);
+        await Frames(4);
+        Check(await ClickButton("Desactivar temporizador"), "temporizador: opción «Desactivar»");
+        Check(!playback.SleepTimer.IsActive, "temporizador: desactivado");
+
+        // ---- Velocidad: se mide el avance real de la posición frente al reloj.
+        TrackId[] all = await LibraryView.LoadIdsAsync(ui, TrackQuery.All with { SortBy = TrackField.Format }, default);
+        var tracks = new Track?[all.Length];
+        await ui.Library!.GetTracksAsync(all, tracks, default);
+        Track? native = null;
+        Track? managed = null;
+        foreach (Track? t in tracks)
+        {
+            if (t is null || t.Audio.Duration.TotalSeconds < 3)
+            {
+                continue;
+            }
+
+            if (t.Audio.Format == AudioFormat.Flac)
+            {
+                managed ??= t;
+            }
+            else
+            {
+                native ??= t;
+            }
+        }
+
+        foreach (Track? sample in new Track?[] { native, managed })
+        {
+            if (sample is null)
+            {
+                continue;
+            }
+
+            string kind = sample.Audio.Format.ToString();
+            foreach (float speed in new[] { 1f, 2f, 0.5f })
+            {
+                // Se parte de parado para medir una reproducción nueva y no la cola de la anterior.
+                playback.Stop();
+                await WaitFor(() => ui.Engine!.State == PlaybackState.Stopped, 5);
+                PlaybackExtras.SetSpeed(ui, speed);
+                await Frames(2);
+                playback.PlayQueue([sample.Id], 0);
+                bool started = await WaitFor(() => ui.Engine!.Snapshot is { State: PlaybackState.Playing, PositionSeconds: > 0.05 and < 1.5 } s && s.CurrentTrack == sample.Id, 10);
+                double p0 = ui.Engine!.Snapshot.PositionSeconds;
+                ulong t0 = Time.GetTicksUsec();
+                await Seconds(0.7);
+                double p1 = ui.Engine.Snapshot.PositionSeconds;
+                double rate = (p1 - p0) / ((Time.GetTicksUsec() - t0) / 1_000_000.0);
+                Check(started && rate > speed * 0.8 && rate < speed * 1.2, $"velocidad {speed}× ({kind}): la posición avanza a {rate:0.00}×");
+                Check(Math.Abs(playback.PlaybackSpeed - speed) < 0.001f, $"velocidad {speed}× ({kind}): el controlador la comunica a la notificación");
+            }
+        }
+
+        PlaybackExtras.SetSpeed(ui, 1f);
+        Check(native is not null, "velocidad: hay una pista nativa para medir");
+
+        // Godot acelera de verdad con PitchScale: una pista nativa a 2× termina en la mitad de tiempo.
+        if (native is not null && native.Audio.Format is AudioFormat.Wav or AudioFormat.Mp3 or AudioFormat.OggVorbis)
+        {
+            playback.Stop();
+            await Frames(4);
+            string file = native.Location.FilePath;
+            using AudioStream stream = native.Audio.Format switch
+            {
+                AudioFormat.Mp3 => AudioStreamMP3.LoadFromFile(file),
+                AudioFormat.OggVorbis => AudioStreamOggVorbis.LoadFromFile(file),
+                _ => AudioStreamWav.LoadFromFile(file),
+            };
+            var player = new AudioStreamPlayer { Stream = new AudioStreamPolyphonic(), PitchScale = 2f };
+            AddChild(player);
+            player.Play();
+            var poly = (AudioStreamPlaybackPolyphonic)player.GetStreamPlayback();
+            double length = stream.GetLength();
+            ulong begin = Time.GetTicksUsec();
+            long id = poly.PlayStream(stream);
+            await WaitFor(() => !poly.IsStreamPlaying(id), length + 2);
+            double took = (Time.GetTicksUsec() - begin) / 1_000_000.0;
+            Check(took > length * 0.4 && took < length * 0.65, $"velocidad 2×: una pista de {length:0.0} s suena en {took:0.0} s");
+            player.Stop();
+            player.QueueFree();
+            await Frames(2);
+        }
+
+        // ---- Temporizador con tiempo: pausa sola.
+        if (native is not null)
+        {
+            playback.PlayQueue([native.Id], 0);
+            await WaitFor(() => ui.Engine!.State == PlaybackState.Playing, 10);
+            playback.StartSleepTimer(TimeSpan.FromSeconds(1));
+            Check(playback.SleepTimer.Mode == SleepTimerMode.Timed, "temporizador: cuenta atrás en marcha");
+            Check(await WaitFor(() => ui.Engine!.State == PlaybackState.Paused, 6), "temporizador: pausa la música al cumplirse");
+            Check(!playback.SleepTimer.IsActive, "temporizador: se apaga tras pausar");
+        }
+    }
+
     private static string? FindHorizontalOverflow(Node node, int width)
     {
         if (node is ScrollContainer sc && sc.HorizontalScrollMode != ScrollContainer.ScrollMode.Disabled)
@@ -720,6 +867,42 @@ public partial class UiClickTest : Node
                 Check(offender is null, $"vertical 360 dp: {section} cabe a lo ancho{(offender is null ? string.Empty : " (se sale: " + offender + ")")}");
             }
 
+            // Vertical: el editor de playlist inteligente y el diálogo de importar .m3u8 caben a lo ancho.
+            _shell.Navigation.ShowSection(Section.Playlists);
+            await Frames(5);
+            var smartEditor = new SmartPlaylistEditorView(null);
+            _shell.Navigation.Push(smartEditor);
+            await Frames(12);
+            string? smartOffender = FindHorizontalOverflow(_shell, window.Size.X);
+            ScrollContainer? smartScroll = FindFirst<ScrollContainer>(smartEditor, c => c.IsVisibleInTree());
+            float smartContent = smartScroll is not null && smartScroll.GetChildCount() > 0 && smartScroll.GetChild(0) is Control inner
+                ? inner.GetCombinedMinimumSize().X
+                : float.MaxValue;
+            Check(smartOffender is null && smartScroll is not null && smartContent <= smartScroll.Size.X + 1,
+                $"vertical 360 dp: el editor de playlist inteligente cabe a lo ancho ({smartContent:0} de {smartScroll?.Size.X:0}{(smartOffender is null ? string.Empty : ", se sale: " + smartOffender)})");
+            _shell.Navigation.Back();
+            await Frames(8);
+
+            FilePicker.ForceBuiltIn = true;
+            FilePicker.PickFile(_shell, "Importar playlist", OS.GetUserDataDir(), ["*.m3u8, *.m3u ; Playlists M3U"], _ => { });
+            await Frames(12);
+            FileDialog? importDialog = FindFirst<FileDialog>(GetTree().Root, d => d.Visible);
+            if (importDialog is not null)
+            {
+                float needed = importDialog.GetContentsMinimumSize().X;
+                Check(needed <= window.Size.X - 16 && importDialog.Size.X <= window.Size.X && importDialog.Position.X >= 0,
+                    $"vertical 360 dp: el diálogo de importar .m3u8 cabe a lo ancho (necesita {needed:0}, mide {importDialog.Size.X}, pantalla {window.Size.X})");
+                importDialog.Hide();
+                importDialog.EmitSignal(FileDialog.SignalName.Canceled);
+                await Frames(6);
+            }
+            else
+            {
+                Check(false, "vertical 360 dp: el diálogo de importar .m3u8 se abre");
+            }
+
+            FilePicker.ForceBuiltIn = false;
+
             // Vertical: la página de un álbum también cabe y muestra sus canciones (tocando con el dedo).
             _shell.Navigation.ShowSection(Section.Library);
             await Frames(5);
@@ -774,6 +957,9 @@ public partial class UiClickTest : Node
 
             // 1.0.7: «Siguiente» pulsado muchas veces seguidas (cerraba la app en el móvil).
             await RapidNextTaps(ui);
+
+            // 1.1.0: carpetas, estadísticas, temporizador de apagado y velocidad.
+            await CheckFeatures110(ui, window.Size.X);
 
             window.Size = new Vector2I(1280, 800);
             await Frames(10);

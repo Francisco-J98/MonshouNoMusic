@@ -14,6 +14,7 @@ public sealed class DecodeWorker : IDisposable
 {
     public const int MaxSources = 4;
     private const int ChunkFrames = 4096;
+    private const int IdleWaitMilliseconds = 1000;
 
     private readonly ManagedSource?[] _sources = new ManagedSource?[MaxSources];
     private readonly Lock _gate = new();
@@ -93,8 +94,13 @@ public sealed class DecodeWorker : IDisposable
     {
         _running = false;
         _wake.Set();
-        _thread.Join(1000);
-        _wake.Dispose();
+        if (_thread.Join(1000))
+        {
+            _wake.Dispose();
+        }
+
+        // Si el hilo sigue dentro de una lectura colgada no se libera el evento: al volver lo usaría ya
+        // liberado y la excepción, fuera de todo try, cerraría el proceso.
     }
 
     private void Run()
@@ -102,6 +108,7 @@ public sealed class DecodeWorker : IDisposable
         while (_running)
         {
             bool didWork = false;
+            bool anySource = false;
             for (int i = 0; i < MaxSources; i++)
             {
                 lock (_serviceGate)
@@ -116,6 +123,8 @@ public sealed class DecodeWorker : IDisposable
                     {
                         continue;
                     }
+
+                    anySource = true;
 
                     try
                     {
@@ -132,7 +141,9 @@ public sealed class DecodeWorker : IDisposable
 
             if (!didWork)
             {
-                _wake.WaitOne(15);
+                // Sin fuentes (no suena FLAC) el hilo duerme hasta que Add lo despierte; antes sondeaba 66 veces
+                // por segundo durante toda la vida de la app.
+                _wake.WaitOne(anySource ? 15 : IdleWaitMilliseconds);
             }
         }
     }

@@ -95,8 +95,10 @@ public sealed class TrackListSource : IVirtualListDataSource<Control>
         {
             return;
         }
-        catch (Exception ex) when (ex is InvalidOperationException or Microsoft.Data.Sqlite.SqliteException or System.IO.IOException)
+        catch (Exception ex)
         {
+            // Cualquier fallo deja la lista vacía pero utilizable; antes una excepción no prevista dejaba la
+            // vista en «cargando» para siempre.
             Logger.Exception(LogCategory.UI, ex, "Carga de lista de pistas");
             ids = [];
         }
@@ -248,9 +250,17 @@ public sealed class TrackListSource : IVirtualListDataSource<Control>
                 }
             }).ConfigureAwait(true);
         }
-        catch (Exception ex) when (ex is InvalidOperationException or Microsoft.Data.Sqlite.SqliteException or System.IO.IOException)
+        catch (Exception ex)
         {
             Logger.Exception(LogCategory.UI, ex, "Carga de página de pistas");
+            if (generation == _generation && page < _pageLoading.Length)
+            {
+                // Se reintentará la próxima vez que esas filas se enlacen. Antes la página fallida se guardaba
+                // vacía (o quedaba marcada como «cargando») y sus filas salían en blanco hasta reiniciar.
+                _pageLoading[page] = false;
+            }
+
+            return;
         }
 
         if (generation != _generation || page >= _pages.Length)

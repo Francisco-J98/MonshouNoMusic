@@ -38,6 +38,12 @@ public sealed partial class NowPlayingView : Control
     private readonly Control _artHolder = new();
     private readonly VBoxContainer _controls = new();
     private readonly BoxContainer _layout = new();
+    private Button? _sleepButton;
+    private Button? _speedButton;
+    private readonly Label _sleepTime = new() { ThemeTypeVariation = ThemeNames.CaptionLabel, MouseFilter = MouseFilterEnum.Ignore };
+    private string _sleepText = string.Empty;
+    private string _sleepTimeText = string.Empty;
+    private int _speedIndex = -1;
     private PlayerBinding? _binding;
     private bool _landscape;
     private float _slideVelocity;
@@ -65,6 +71,7 @@ public sealed partial class NowPlayingView : Control
         var background = new PanelContainer { ThemeTypeVariation = ThemeNames.BackgroundPanel, MouseFilter = MouseFilterEnum.Ignore };
         background.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
         AddChild(background);
+        AddChild(new AmbientGlow { Name = "Glow" });
         AddChild(new StarfieldBackground());
 
         foreach (Label l in (ReadOnlySpan<Label>)[_title, _artist, _album])
@@ -127,6 +134,30 @@ public sealed partial class NowPlayingView : Control
         _controls.AddChild(seek);
         _controls.AddChild(transport);
         _controls.AddChild(extras);
+
+        // Temporizador de apagado y velocidad: el texto del botón muestra el estado (tiempo que queda, 1,25×).
+        _sleepButton = PlaybackExtras.PillButton(PlaybackExtras.SleepIdleText, "Temporizador de apagado", static () =>
+        {
+            if (UiContext.Current is { } ui)
+            {
+                PlaybackExtras.ShowSleepTimer(ui);
+            }
+        });
+        _speedButton = PlaybackExtras.PillButton("Velocidad 1×", "Velocidad de reproducción", static () =>
+        {
+            if (UiContext.Current is { } ui)
+            {
+                PlaybackExtras.ShowSpeed(ui);
+            }
+        });
+        // La cuenta atrás va en una etiqueta propia, a la derecha dentro del botón: así el texto del botón es
+        // fijo y cada segundo solo cambia una cadena que ya está en la caché de duraciones.
+        _sleepTime.HorizontalAlignment = HorizontalAlignment.Right;
+        _sleepTime.VerticalAlignment = VerticalAlignment.Center;
+        _sleepButton.AddChild(_sleepTime);
+        _sleepTime.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
+        _sleepTime.OffsetRight = -14;
+        _controls.AddChild(UiFactory.HBox(8, _sleepButton, _speedButton));
         _controls.SizeFlagsHorizontal = SizeFlags.ExpandFill;
 
         _layout.AddThemeConstantOverride(ThemeNames.Separation, 20);
@@ -192,6 +223,7 @@ public sealed partial class NowPlayingView : Control
         }
 
         _binding?.Update(ui);
+        UpdateExtras(ui);
 
         // Vuelta elástica de la carátula a su sitio (muelle crítico, sin asignaciones).
         if (!_swipe.IsDragging && Math.Abs(_art.SlideOffset) > 0.5f)
@@ -203,6 +235,32 @@ public sealed partial class NowPlayingView : Control
         else if (!_swipe.IsDragging && _art.SlideOffset != 0)
         {
             _art.SlideOffset = 0;
+        }
+    }
+
+    /// <summary>Texto de los botones de temporizador y velocidad. Solo toca los nodos cuando cambia (Zero-GC).</summary>
+    private void UpdateExtras(UiContext ui)
+    {
+        string sleep = PlaybackExtras.SleepButtonText(ui);
+        if (!ReferenceEquals(sleep, _sleepText) && _sleepButton is not null)
+        {
+            _sleepText = sleep;
+            _sleepButton.Text = sleep;
+            _sleepButton.Alignment = ReferenceEquals(sleep, PlaybackExtras.SleepTimedText) ? HorizontalAlignment.Left : HorizontalAlignment.Center;
+        }
+
+        string time = PlaybackExtras.SleepTimeText(ui);
+        if (!ReferenceEquals(time, _sleepTimeText))
+        {
+            _sleepTimeText = time;
+            _sleepTime.Text = time;
+        }
+
+        int speed = PlaybackExtras.SpeedIndex(ui.Playback?.PlaybackSpeed ?? 1f);
+        if (speed != _speedIndex && _speedButton is not null)
+        {
+            _speedIndex = speed;
+            _speedButton.Text = string.Concat("Velocidad ", PlaybackExtras.SpeedLabel(PlaybackExtras.Speeds[speed]));
         }
     }
 

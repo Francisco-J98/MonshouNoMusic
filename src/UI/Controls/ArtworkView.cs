@@ -20,7 +20,19 @@ namespace MonshouNoMusic.UI.Controls;
 [GlobalClass]
 public sealed partial class ArtworkView : ThemedControl
 {
-    private const float PendingTimeoutSeconds = 4f;
+    // Con almacenamiento lento (SD) la primera decodificación de una carátula grande tarda más de 4 s: antes la
+    // vista se rendía y se quedaba con el marcador aunque la imagen llegara después.
+    private const float PendingTimeoutSeconds = 15f;
+    private const string RoundedShaderPath = "res://assets/shaders/rounded_rect.gdshader";
+
+    private static readonly StringName ParamRectSize = "rect_size";
+    private static readonly StringName ParamRadius = "radius";
+    private static readonly StringName ParamSlide = "slide";
+
+    private ShaderMaterial? _rounded;
+    private Vector2 _shaderSize = new(-1, -1);
+    private float _shaderRadius = -1f;
+    private float _shaderSlide = float.NaN;
 
     private ArtworkKey _key;
     private TrackId _track;
@@ -34,6 +46,44 @@ public sealed partial class ArtworkView : ThemedControl
     public ArtworkView()
     {
         MouseFilter = MouseFilterEnum.Ignore;
+    }
+
+    public override void _EnterTree()
+    {
+        // Recorte redondeado con borde suavizado también para la imagen (antes solo el marcador era redondo y
+        // las carátulas se veían con esquinas en pico). Un material por vista: los parámetros son suyos.
+        if (_rounded is null && ResourceLoader.Exists(RoundedShaderPath) && ResourceLoader.Load(RoundedShaderPath) is Shader shader)
+        {
+            _rounded = new ShaderMaterial { Shader = shader };
+            Material = _rounded;
+        }
+    }
+
+    /// <summary>Envía al shader solo los parámetros que cambiaron (sin asignaciones).</summary>
+    private void SyncShader(Vector2 size)
+    {
+        if (_rounded is null)
+        {
+            return;
+        }
+
+        if (size != _shaderSize)
+        {
+            _shaderSize = size;
+            _rounded.SetShaderParameter(ParamRectSize, size);
+        }
+
+        if (CornerRadius != _shaderRadius)
+        {
+            _shaderRadius = CornerRadius;
+            _rounded.SetShaderParameter(ParamRadius, CornerRadius);
+        }
+
+        if (_slide != _shaderSlide)
+        {
+            _shaderSlide = _slide;
+            _rounded.SetShaderParameter(ParamSlide, _slide);
+        }
     }
 
     /// <summary>Radio de esquinas del marcador (dp).</summary>
@@ -150,11 +200,20 @@ public sealed partial class ArtworkView : ThemedControl
             return;
         }
 
+        SyncShader(size);
         var rect = new Rect2(new Vector2(_slide, 0), size);
         Color placeholder = UiPalette.SurfaceVariant;
         if (_texture is null || _fade < 1f)
         {
-            DrawRoundedRect(rect, placeholder, CornerRadius);
+            if (_rounded is not null)
+            {
+                DrawRect(rect, placeholder); // el shader recorta las esquinas
+            }
+            else
+            {
+                DrawRoundedRect(rect, placeholder, CornerRadius);
+            }
+
             float icon = MathF.Min(size.X, size.Y) * 0.42f;
             IconPainter.Draw(this, IconKind.Music, new Rect2(rect.GetCenter() - new Vector2(icon, icon) * 0.5f, new Vector2(icon, icon)), UiPalette.Muted with { A = 0.6f });
         }

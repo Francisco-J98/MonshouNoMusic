@@ -20,6 +20,9 @@ public enum LibraryTab : byte
     Artists = 2,
     Genres = 3,
     Favorites = 4,
+
+    /// <summary>Carpetas del almacenamiento que contienen canciones (1.1.0).</summary>
+    Folders = 5,
 }
 
 /// <summary>
@@ -50,7 +53,7 @@ public sealed partial class LibraryView : PageView,
     private readonly Label _status = new();
     private readonly ProgressBar _scanBar = new();
     private readonly VBoxContainer _empty = new();
-    private readonly Button[] _chips = new Button[5];
+    private readonly Button[] _chips = new Button[6];
     private TrackListSource? _tracks;
     private GroupListSource? _groups;
     private LibraryTab _tab = LibraryTab.Songs;
@@ -97,7 +100,7 @@ public sealed partial class LibraryView : PageView,
 
         // Las pestañas saltan de línea en pantallas estrechas en vez de quedar cortadas por el borde.
         HFlowContainer chips = UiFactory.Flow(8);
-        string[] names = ["Canciones", "Álbumes", "Artistas", "Géneros", "Favoritas"];
+        string[] names = ["Canciones", "Álbumes", "Artistas", "Géneros", "Favoritas", "Carpetas"];
         for (int i = 0; i < names.Length; i++)
         {
             int tab = i;
@@ -213,6 +216,7 @@ public sealed partial class LibraryView : PageView,
             {
                 LibraryTab.Artists => LibraryGroupKind.Artist,
                 LibraryTab.Genres => LibraryGroupKind.Genre,
+                LibraryTab.Folders => LibraryGroupKind.Folder,
                 _ => LibraryGroupKind.Album,
             };
             ConfigureGroupsList(kind);
@@ -288,6 +292,7 @@ public sealed partial class LibraryView : PageView,
             LibraryTab.Albums => count == 1 ? "álbum" : "álbumes",
             LibraryTab.Artists => count == 1 ? "artista" : "artistas",
             LibraryTab.Genres => count == 1 ? "género" : "géneros",
+            LibraryTab.Folders => count == 1 ? "carpeta" : "carpetas",
             _ => count == 1 ? "canción" : "canciones",
         };
         _status.Text = string.Concat(count.ToString(System.Globalization.CultureInfo.CurrentCulture), " ", noun);

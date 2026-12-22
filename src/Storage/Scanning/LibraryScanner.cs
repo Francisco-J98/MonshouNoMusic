@@ -207,11 +207,15 @@ public sealed class LibraryScanner : ILibraryScanner
             Logger.Info(LogCategory.Storage, $"Scan cancelled after {cancelled.FilesProcessed} files");
             return Result<LibraryScanProgress>.Fail(ErrorCode.Cancelled);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or ChannelClosedException)
+        catch (Exception ex)
         {
+            // Cualquier fallo (E/S, SQLite, canal cerrado) deja el escaneo en «Failed»: antes una excepción no
+            // prevista se perdía en la tarea y la interfaz mostraba «Escaneando…» para siempre.
+            cts.Cancel(); // libera a los lectores y al escritor que sigan en marcha
             SetProgress(state, LibraryScanPhase.Failed, force: true);
-            Logger.Error(LogCategory.Storage, $"Scan failed: {ex.Message}");
-            return Result<LibraryScanProgress>.Fail(ErrorCode.IoError, ex.Message);
+            _events.DeferredLibraryChanged.Enqueue(new LibraryChangedEvent(TrackId.None, LibraryChangeKind.Bulk));
+            Logger.Error(LogCategory.Storage, $"Scan failed: {ex.GetType().Name}: {ex.Message}");
+            return Result<LibraryScanProgress>.Fail(ex is IOException or UnauthorizedAccessException ? ErrorCode.IoError : ErrorCode.Unknown, ex.Message);
         }
         finally
         {
@@ -363,7 +367,19 @@ public sealed class LibraryScanner : ILibraryScanner
     {
         await foreach (ScanItem item in reader.ReadAllAsync(ct).ConfigureAwait(false))
         {
-            Result<MetadataReadResult> read = _reader.Read(item.Path, ct);
+            Result<MetadataReadResult> read;
+            try
+            {
+                read = _reader.Read(item.Path, ct);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // Un fichero que rompe un parser no puede tumbar al lector: si caían todos, el enumerador se
+                // quedaba esperando sitio en el canal y el escaneo no terminaba nunca.
+                Logger.Warning(LogCategory.Storage, $"Metadata reader threw on {item.Path}: {ex.GetType().Name}");
+                read = Result<MetadataReadResult>.Fail(ErrorCode.CorruptFile, ex.Message);
+            }
+
             if (read.IsFailure || read.Value is null)
             {
                 if (read.Error == ErrorCode.Cancelled)

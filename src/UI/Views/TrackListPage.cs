@@ -85,7 +85,7 @@ public sealed partial class TrackListPage : PageView,
         VBoxContainer texts = UiFactory.VBox(4, _title, _detail, actions);
         texts.SizeFlagsHorizontal = SizeFlags.ExpandFill;
         texts.Alignment = BoxContainer.AlignmentMode.Center;
-        bool showArt = _group?.Kind != LibraryGroupKind.Genre;
+        bool showArt = _group?.Kind is not (LibraryGroupKind.Genre or LibraryGroupKind.Folder);
         _art.Visible = showArt;
         root.AddChild(UiFactory.Margin(UiFactory.HBox(16, _art, texts), 16, 8, 16, 4));
         if (_group is not null)

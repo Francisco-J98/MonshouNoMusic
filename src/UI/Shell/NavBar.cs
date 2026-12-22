@@ -240,7 +240,7 @@ public sealed partial class NavItem : Button
         {
             if (_selected)
             {
-                DrawRect(new Rect2(4, 4, Size.X - 8, Size.Y - 8), UiPalette.Accent with { A = 0.14f });
+                RoundedPainter.Fill(this, new Rect2(8, 4, Size.X - 16, Size.Y - 8), UiPalette.Accent with { A = 0.16f }, 12f);
             }
 
             IconPainter.Draw(this, _icon, new Rect2(16, (Size.Y - 24) * 0.5f, 24, 24), color);
@@ -251,7 +251,7 @@ public sealed partial class NavItem : Button
         float iconY = ShowLabel ? 10f : (Size.Y - 24) * 0.5f;
         if (_selected)
         {
-            DrawRect(new Rect2((Size.X * 0.5f) - 28, iconY - 4, 56, 32), UiPalette.Accent with { A = 0.18f });
+            RoundedPainter.Fill(this, new Rect2((Size.X * 0.5f) - 30, iconY - 4, 60, 32), UiPalette.Accent with { A = 0.2f }, 16f);
         }
 
         IconPainter.Draw(this, _icon, new Rect2((Size.X - 24) * 0.5f, iconY, 24, 24), color);

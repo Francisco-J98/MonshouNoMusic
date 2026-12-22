@@ -39,6 +39,12 @@ public sealed class SettingsCoordinator
 
     public OrientationController? Orientation { get; set; }
 
+    /// <summary>
+    /// Se invoca con los ajustes de audio cada vez que cambian (y al cargarlos): el shell lo usa para aplicar
+    /// la velocidad a la salida y avisar al controlador de reproducción.
+    /// </summary>
+    public Action<AudioSettings>? AudioApplied { get; set; }
+
     /// <summary>Incrementa con cada cambio (las vistas de ajustes lo comparan para refrescarse).</summary>
     public int Version { get; private set; }
 
@@ -130,6 +136,7 @@ public sealed class SettingsCoordinator
         }
 
         ApplyEqualizer(s.Audio);
+        AudioApplied?.Invoke(s.Audio);
         if (Orientation is not null)
         {
             Orientation.Preference = s.Orientation;
@@ -156,6 +163,7 @@ public sealed class SettingsCoordinator
         if (!ReferenceEquals(a.Audio, b.Audio))
         {
             _engine?.ApplySettings(b.Audio);
+            AudioApplied?.Invoke(b.Audio);
             if (_engine is not null && a.Audio.VolumeLinear != b.Audio.VolumeLinear)
             {
                 _engine.Volume = b.Audio.VolumeLinear;

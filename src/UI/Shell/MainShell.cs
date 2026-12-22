@@ -79,6 +79,8 @@ public sealed partial class MainShell : Control,
     private double _pendingSeekSeconds;
     private int _trackLoadGeneration;
     private string _dataDirectory = string.Empty;
+    private readonly System.Threading.Lock _sessionGate = new();
+    private volatile bool _sessionReady;
 
     /// <summary>Layout activo.</summary>
     public AppLayout CurrentLayout => _layout;
@@ -124,6 +126,15 @@ public sealed partial class MainShell : Control,
         {
             _settings = new SettingsCoordinator(store, _theme, _ui.Engine, _ui.Equalizer);
             _ui.SettingsCoordinator = _settings;
+            services.TryGet(out Core.Contracts.Audio.IPlaybackSpeedControl? speedControl);
+            UiContext context = _ui;
+            _settings.AudioApplied = audio =>
+            {
+                // Velocidad: a los reproductores de Godot (hilo principal) y al controlador, que la comunica a
+                // la notificación para que su barra avance al ritmo real.
+                speedControl?.ApplySpeed(audio.PlaybackSpeed, audio.PreservePitch);
+                context.Playback?.ApplyAudioSettings(audio);
+            };
         }
 
         // En el shell y en la raíz: la herencia de temas se corta si el shell cuelga de un Node que no es
@@ -214,6 +225,13 @@ public sealed partial class MainShell : Control,
             return;
         }
 
+        if (_ui?.Playback is { } playbackController)
+        {
+            // Con la app en segundo plano en Android el bucle principal está parado y la sesión no se guardaba
+            // al cambiar de pista: si el sistema cerraba la app, al volver aparecía la canción de horas antes.
+            playbackController.TrackStartedInBackground = SaveSession;
+        }
+
         if (_navigation?.GetRoot(Section.Library) is LibraryView library)
         {
             library.Reload();
@@ -221,14 +239,28 @@ public sealed partial class MainShell : Control,
 
         if (_settings?.Current.ResumeLastSessionOnStart == true)
         {
-            RestoreSession();
+            try
+            {
+                RestoreSession();
+            }
+            catch (Exception ex)
+            {
+                Logger.Exception(LogCategory.UI, ex, "Restauración de la sesión");
+            }
         }
+
+        _sessionReady = true;
 
         Logger.Info(LogCategory.UI, "Interfaz lista.");
     }
 
     public override void _ExitTree()
     {
+        if (_ui?.Playback is { } playbackController)
+        {
+            playbackController.TrackStartedInBackground = null;
+        }
+
         SaveSession();
         if (_events is not null)
         {
@@ -249,6 +281,7 @@ public sealed partial class MainShell : Control,
         _theme?.Dispose();
         _navigation?.FreeAll();
         NodeLifetime.FreeDetached(_topBar, _navBar, _mini, _transport, _pageHost, _sidePanel, _car, _sideNowPlaying, _sideQueue, _sideLyrics, _sideContent);
+        RoundedPainter.Release();
 
         if (UiContext.Current == _ui)
         {
@@ -613,6 +646,14 @@ public sealed partial class MainShell : Control,
             return false;
         }
 
+        if (_ui.Engine?.State is PlaybackState.Playing or PlaybackState.Loading && _ui.Platform?.MoveToBackground() == true)
+        {
+            // Con música sonando, Atrás deja la app en segundo plano (como el botón de inicio) en vez de
+            // cerrarla y cortar la reproducción.
+            SaveSession();
+            return true;
+        }
+
         if (_backArmed > 0)
         {
             SaveSession();
@@ -778,24 +819,32 @@ public sealed partial class MainShell : Control,
     private void SaveSession()
     {
         UiContext? ui = _ui;
-        if (ui?.Playback is not { } playback || string.IsNullOrEmpty(_dataDirectory))
+        if (ui?.Playback is not { } playback || string.IsNullOrEmpty(_dataDirectory) || !_sessionReady)
         {
+            // Hasta que la sesión anterior no se ha restaurado no se guarda nada: salir (o pasar a segundo
+            // plano) durante el arranque la sobrescribía con una cola vacía.
             return;
         }
 
-        int count = playback.Queue.Count;
-        var ids = new TrackId[count];
-        int copied = playback.Queue.CopyTo(ids, 0);
-        var session = new PlaybackSession(
-            copied == count ? ids : ids[..copied],
-            playback.Queue.CurrentIndex,
-            ui.Engine?.Snapshot.PositionSeconds ?? 0,
-            playback.Queue.Repeat,
-            playback.Queue.Shuffle);
-        var result = SessionStore.Save(SessionStore.PathIn(_dataDirectory), session);
-        if (result.IsFailure)
+        playback.RememberPosition(); // pistas largas: por dónde iba, además de la sesión
+
+        // Puede llamarse a la vez desde el hilo principal y desde el pool (cambio de pista en segundo plano).
+        lock (_sessionGate)
         {
-            Logger.Log(LogLevel.Warning, LogCategory.UI, $"No se pudo guardar la sesión: {result.Error}");
+            int count = playback.Queue.Count;
+            var ids = new TrackId[count];
+            int copied = playback.Queue.CopyTo(ids, 0);
+            var session = new PlaybackSession(
+                copied == count ? ids : ids[..copied],
+                playback.Queue.CurrentIndex,
+                ui.Engine?.Snapshot.PositionSeconds ?? 0,
+                playback.Queue.Repeat,
+                playback.Queue.Shuffle);
+            var result = SessionStore.Save(SessionStore.PathIn(_dataDirectory), session);
+            if (result.IsFailure)
+            {
+                Logger.Log(LogLevel.Warning, LogCategory.UI, $"No se pudo guardar la sesión: {result.Error}");
+            }
         }
     }
 

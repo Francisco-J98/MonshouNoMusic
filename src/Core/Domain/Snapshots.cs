@@ -46,5 +46,31 @@ public readonly record struct TrackQuery(
     LibraryFolderId FolderFilter,
     bool FavoritesOnly)
 {
+    /// <summary>
+    /// Solo las pistas que están directamente en esta carpeta (ruta con «/» y terminada en «/», como la da
+    /// <see cref="LibraryGroup.Path"/>). No incluye subcarpetas.
+    /// </summary>
+    public string? DirectoryFilter { get; init; }
+
     public static readonly TrackQuery All = new(null, TrackField.Title, SortDirection.Ascending, null, null, null, LibraryFolderId.None, false);
+}
+
+/// <summary>Modo del temporizador de apagado.</summary>
+public enum SleepTimerMode : byte
+{
+    Off = 0,
+
+    /// <summary>Pausa al cumplirse el tiempo.</summary>
+    Timed = 1,
+
+    /// <summary>Se detiene cuando acabe la canción que suena.</summary>
+    EndOfTrack = 2,
+}
+
+/// <summary>Estado del temporizador de apagado (struct: se consulta cada frame).</summary>
+public readonly record struct SleepTimerStatus(SleepTimerMode Mode, TimeSpan Remaining)
+{
+    public static readonly SleepTimerStatus Off = new(SleepTimerMode.Off, TimeSpan.Zero);
+
+    public bool IsActive => Mode != SleepTimerMode.Off;
 }

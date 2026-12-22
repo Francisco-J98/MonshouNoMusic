@@ -40,6 +40,7 @@ public sealed class AndroidMediaSessionBridge : IMediaSessionBridge
     private PlaybackState _state = PlaybackState.Stopped;
     private double _positionSeconds;
     private float _speed;
+    private float _playingSpeed = 1f;
     private long _stateStamp;
 
     // ---- Solo hilo de envío ----
@@ -125,6 +126,11 @@ public sealed class AndroidMediaSessionBridge : IMediaSessionBridge
             _state = state;
             _positionSeconds = double.IsFinite(positionSeconds) ? Math.Max(0, positionSeconds) : 0;
             _speed = speed;
+            if (state == PlaybackState.Playing && speed > 0f)
+            {
+                _playingSpeed = speed; // velocidad elegida por el usuario (0,5×–2×), para las correcciones de deriva
+            }
+
             _stateStamp = Stopwatch.GetTimestamp();
             _stateDirty = true;
             if (state is PlaybackState.Playing or PlaybackState.Paused or PlaybackState.Buffering or PlaybackState.Loading)
@@ -203,6 +209,7 @@ public sealed class AndroidMediaSessionBridge : IMediaSessionBridge
         PlaybackState state;
         double position;
         float speed;
+        float playingSpeed;
         long stamp;
         lock (_gate)
         {
@@ -216,6 +223,7 @@ public sealed class AndroidMediaSessionBridge : IMediaSessionBridge
             state = _state;
             position = _positionSeconds;
             speed = _speed;
+            playingSpeed = _playingSpeed;
             stamp = _stateStamp;
             _activateRequested = false;
             _deactivateRequested = false;
@@ -274,7 +282,7 @@ public sealed class AndroidMediaSessionBridge : IMediaSessionBridge
             double shown = _sentPosition + (_sentState == PlaybackState.Playing ? Stopwatch.GetElapsedTime(_sentStamp).TotalSeconds * _sentSpeed : 0);
             if (resync || snapshot.State != _sentState || Math.Abs(shown - snapshot.PositionSeconds) > DriftToleranceSeconds)
             {
-                float realSpeed = snapshot.State == PlaybackState.Playing ? 1f : 0f;
+                float realSpeed = snapshot.State == PlaybackState.Playing ? playingSpeed : 0f;
                 SendState(snapshot.State, snapshot.PositionSeconds, realSpeed);
             }
         }

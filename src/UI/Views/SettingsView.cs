@@ -38,6 +38,9 @@ public sealed partial class SettingsView : PageView, IEventListener<LibraryScanP
     private readonly OptionButton _replayGain = new() { CustomMinimumSize = new Vector2(160, 48) };
     private readonly ToggleSwitch _preventClipping = new();
     private readonly ToggleSwitch _resume = new();
+    private readonly Button[] _speedChips = new Button[7];
+    private readonly ToggleSwitch _preservePitch = new();
+    private readonly ToggleSwitch _resumeLong = new();
     private readonly ToggleSwitch _confirmDelete = new();
     private readonly VBoxContainer _folders = new();
     private readonly Label _volumes = new() { ThemeTypeVariation = ThemeNames.CaptionLabel, AutowrapMode = TextServer.AutowrapMode.WordSmart };
@@ -114,7 +117,30 @@ public sealed partial class SettingsView : PageView, IEventListener<LibraryScanP
         content.AddChild(UiFactory.SettingRow("Evitar saturación", "Limita la ganancia según el pico", _preventClipping));
         _resume.Toggled += on => Change(s => s with { ResumeLastSessionOnStart = on });
         content.AddChild(UiFactory.SettingRow("Reanudar al abrir", null, _resume));
-        content.AddChild(UiFactory.Button("Ecualizador…", () => Ui?.Navigation?.ShowSection(Section.Equalizer)));
+        content.AddChild(UiFactory.Label("Velocidad de reproducción", ThemeNames.SubtitleLabel));
+        HFlowContainer speeds = UiFactory.Flow();
+        for (int i = 0; i < _speedChips.Length; i++)
+        {
+            float speed = PlaybackExtras.Speeds[i];
+            _speedChips[i] = UiFactory.Chip(PlaybackExtras.SpeedLabel(speed), false, _ => ChangeAudio(a => a with { PlaybackSpeed = speed }));
+            speeds.AddChild(_speedChips[i]);
+        }
+
+        content.AddChild(speeds);
+        _preservePitch.Toggled += on => ChangeAudio(a => a with { PreservePitch = on });
+        content.AddChild(UiFactory.SettingRow("Mantener el tono", "Al acelerar o frenar, las voces no suenan más agudas ni más graves", _preservePitch));
+        _resumeLong.Toggled += on => ChangeAudio(a => a with { ResumeLongTracks = on });
+        content.AddChild(UiFactory.SettingRow("Retomar pistas largas", "Las pistas de 10 minutos o más (audiolibros, sesiones) continúan donde las dejaste", _resumeLong));
+        content.AddChild(UiFactory.Flow(8,
+            UiFactory.Button("Ecualizador…", () => Ui?.Navigation?.ShowSection(Section.Equalizer)),
+            UiFactory.Button("Temporizador de apagado…", () =>
+            {
+                if (Ui is { } ui)
+                {
+                    PlaybackExtras.ShowSleepTimer(ui);
+                }
+            }),
+            UiFactory.Button("Estadísticas de escucha…", () => Ui?.Navigation?.Push(new StatsView()))));
 
         // ---- Biblioteca y carpetas
         content.AddChild(Header("Carpetas de música"));
@@ -164,7 +190,7 @@ public sealed partial class SettingsView : PageView, IEventListener<LibraryScanP
     {
         Ui?.Events.ScanProgress.Unsubscribe(this);
         Ui?.Events.PermissionChanged.Unsubscribe(this);
-        NodeLifetime.FreeDetached(_swatches, _accentFromArt, _gapless, _crossfade, _crossfadeValue, _replayGain, _preventClipping, _resume, _confirmDelete, _folders, _volumes, _scanStatus, _permission, _customAccent);
+        NodeLifetime.FreeDetached(_swatches, _accentFromArt, _gapless, _crossfade, _crossfadeValue, _replayGain, _preventClipping, _resume, _preservePitch, _resumeLong, _confirmDelete, _folders, _volumes, _scanStatus, _permission, _customAccent);
     }
 
     protected override void OnShown()
@@ -224,6 +250,14 @@ public sealed partial class SettingsView : PageView, IEventListener<LibraryScanP
         _replayGain.Select((int)s.Audio.ReplayGainMode);
         _preventClipping.On = s.Audio.ReplayGainPreventClipping;
         _resume.On = s.ResumeLastSessionOnStart;
+        int speedIndex = PlaybackExtras.SpeedIndex(s.Audio.PlaybackSpeed);
+        for (int i = 0; i < _speedChips.Length; i++)
+        {
+            _speedChips[i].SetPressedNoSignal(i == speedIndex);
+        }
+
+        _preservePitch.On = s.Audio.PreservePitch;
+        _resumeLong.On = s.Audio.ResumeLongTracks;
         _confirmDelete.On = s.ConfirmBeforeDelete;
         _refreshing = false;
     }

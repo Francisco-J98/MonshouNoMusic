@@ -56,4 +56,26 @@ public sealed record AudioSettings
 
     /// <summary>Tamaño del buffer de streaming FLAC en segundos.</summary>
     public float StreamingBufferSeconds { get; init; } = 2f;
+
+    /// <summary>Velocidad de reproducción (1 = normal). Rango <see cref="MinPlaybackSpeed"/>–<see cref="MaxPlaybackSpeed"/>.</summary>
+    public float PlaybackSpeed { get; init; } = 1f;
+
+    /// <summary>Al cambiar la velocidad, compensar el tono para que las voces no suenen agudas o graves.</summary>
+    public bool PreservePitch { get; init; } = true;
+
+    /// <summary>
+    /// Recordar por dónde iba cada pista larga (audiolibros, sesiones, podcasts) y retomarla ahí la próxima vez.
+    /// Solo afecta a pistas de <see cref="LongTrackSeconds"/> o más.
+    /// </summary>
+    public bool ResumeLongTracks { get; init; } = true;
+
+    public const float MinPlaybackSpeed = 0.5f;
+    public const float MaxPlaybackSpeed = 2f;
+
+    /// <summary>Duración a partir de la cual una pista se considera «larga» (10 minutos).</summary>
+    public const double LongTrackSeconds = 600.0;
+
+    /// <summary>Velocidad dentro de rango y sin valores no numéricos.</summary>
+    public static float ClampSpeed(float speed) =>
+        float.IsFinite(speed) ? Math.Clamp(speed, MinPlaybackSpeed, MaxPlaybackSpeed) : 1f;
 }

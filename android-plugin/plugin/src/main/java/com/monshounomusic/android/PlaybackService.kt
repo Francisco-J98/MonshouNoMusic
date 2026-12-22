@@ -5,19 +5,22 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
-import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.AudioManager
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
-import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.os.Process
 import android.os.SystemClock
+import android.support.v4.media.MediaBrowserCompat
 import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
@@ -28,6 +31,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
+import androidx.media.MediaBrowserServiceCompat
 import androidx.media.session.MediaButtonReceiver
 import androidx.media.app.NotificationCompat as MediaNotificationCompat
 
@@ -37,9 +41,13 @@ import androidx.media.app.NotificationCompat as MediaNotificationCompat
  * - Notificación MediaStyle con carátula, Anterior / Play-Pausa / Siguiente y barra de progreso
  *   (derivada de la duración en metadatos + posición en PlaybackState con ACTION_SEEK_TO).
  * - WakeLock parcial mientras suena y receptor de ACTION_AUDIO_BECOMING_NOISY.
+ * - Navegador multimedia ([MediaBrowserServiceCompat]) para Android Auto y asistentes: el catálogo (cola,
+ *   playlists, álbumes, artistas…) lo sirve la app a través de [PlaybackHub]; aquí solo se traduce.
  * El audio lo produce Godot; este servicio mantiene vivo el proceso y expone los controles del sistema.
+ * Si Android Auto se conecta con la app cerrada no hay motor que reproduzca: se muestra un aviso para
+ * abrirla en el teléfono.
  */
-class PlaybackService : Service() {
+class PlaybackService : MediaBrowserServiceCompat() {
 
     companion object {
         private const val TAG = "MonshouNoMusicService"
@@ -62,7 +70,21 @@ class PlaybackService : Service() {
             PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS or
             PlaybackStateCompat.ACTION_SEEK_TO or
             PlaybackStateCompat.ACTION_FAST_FORWARD or
-            PlaybackStateCompat.ACTION_REWIND
+            PlaybackStateCompat.ACTION_REWIND or
+            PlaybackStateCompat.ACTION_PLAY_FROM_MEDIA_ID or
+            PlaybackStateCompat.ACTION_PLAY_FROM_SEARCH
+
+        /**
+         * Apps que pueden conectarse como navegador multimedia además de las del sistema: Android Auto, el
+         * asistente de Google y la app de relojes Wear OS.
+         */
+        private val TRUSTED_BROWSERS = setOf(
+            "com.google.android.projection.gearhead",
+            "com.google.android.googlequicksearchbox",
+            "com.google.android.carassistant",
+            "com.google.android.wearable.app",
+            "com.google.android.autosimulator",
+        )
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -99,6 +121,14 @@ class PlaybackService : Service() {
         override fun onSeekTo(pos: Long) = send(Codes.CMD_SEEK_TO, pos / 1000.0)
         override fun onFastForward() = send(Codes.CMD_SEEK_RELATIVE, Codes.SEEK_STEP_SECONDS)
         override fun onRewind() = send(Codes.CMD_SEEK_RELATIVE, -Codes.SEEK_STEP_SECONDS)
+        override fun onPlayFromMediaId(mediaId: String?, extras: Bundle?) {
+            if (!mediaId.isNullOrEmpty()) {
+                PlaybackHub.sendPlayRequest(Codes.PLAY_REQUEST_MEDIA_ID, mediaId)
+            }
+        }
+        override fun onPlayFromSearch(query: String?, extras: Bundle?) {
+            PlaybackHub.sendPlayRequest(Codes.PLAY_REQUEST_SEARCH, query ?: "")
+        }
 
         private fun send(command: Int, argument: Double = 0.0) {
             val source = if (lastCommandFromButton) Codes.SRC_HEADSET else Codes.SRC_MEDIA_SESSION
@@ -114,16 +144,28 @@ class PlaybackService : Service() {
             setSessionActivity(contentIntent())
             isActive = true
         }
+        sessionToken = session.sessionToken
+        if (!PlaybackHub.isAppReady) {
+            showAppClosedState()
+        }
         PlaybackHub.attach(this)
         Log.v(TAG, "Service created")
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        PlaybackHub.serviceStarted = true
         // Obligatorio tras startForegroundService(): entrar en primer plano en < 5 s.
         try {
             enterForeground(buildNotification())
         } catch (e: RuntimeException) {
             Log.w(TAG, "initial notification failed", e)
+        }
+        if (PlaybackHub.commandSink == null) {
+            // El proceso se recreó solo para este servicio (botón de auriculares con la app cerrada): no hay
+            // motor al que enviar la orden. Antes quedaba una notificación vacía fija que no hacía nada.
+            Log.i(TAG, "Started without the app: stopping")
+            stopFromHub()
+            return START_NOT_STICKY
         }
         if (intent != null && Intent.ACTION_MEDIA_BUTTON == intent.action) {
             val event: KeyEvent? = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
@@ -137,7 +179,51 @@ class PlaybackService : Service() {
         return START_NOT_STICKY
     }
 
-    override fun onBind(intent: Intent?): IBinder? = null
+    // ---------------------------------------------------------------- Navegador multimedia (Android Auto)
+
+    override fun onGetRoot(clientPackageName: String, clientUid: Int, rootHints: Bundle?): BrowserRoot? {
+        if (!isTrustedBrowser(clientPackageName, clientUid)) {
+            Log.w(TAG, "Media browser rejected: $clientPackageName")
+            return null
+        }
+        return BrowserRoot(PlaybackHub.BROWSE_ROOT, null)
+    }
+
+    override fun onLoadChildren(parentId: String, result: Result<MutableList<MediaBrowserCompat.MediaItem>>) {
+        PlaybackHub.requestChildren(parentId, result)
+    }
+
+    /** La propia app, el sistema, las apps preinstaladas y las de [TRUSTED_BROWSERS]. */
+    private fun isTrustedBrowser(packageName: String, uid: Int): Boolean {
+        if (uid == Process.myUid() || uid == Process.SYSTEM_UID || packageName in TRUSTED_BROWSERS) {
+            return true
+        }
+        return try {
+            val info = packageManager.getApplicationInfo(packageName, 0)
+            info.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
+        } catch (e: PackageManager.NameNotFoundException) {
+            false
+        }
+    }
+
+    /** La app se ha abierto después de que alguien se conectara: se publica el estado real y el catálogo. */
+    fun onAppReady() {
+        mainHandler.post {
+            if (destroyed) return@post
+            notifyChildrenChanged(PlaybackHub.BROWSE_ROOT)
+            requestRefresh()
+        }
+    }
+
+    private fun showAppClosedState() {
+        session.setPlaybackState(
+            PlaybackStateCompat.Builder()
+                .setActions(0L)
+                .setState(PlaybackStateCompat.STATE_ERROR, 0L, 0f)
+                .setErrorMessage(PlaybackStateCompat.ERROR_CODE_APP_ERROR, getString(R.string.mp_open_app_first))
+                .build()
+        )
+    }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         // La app se cerró desde recientes: si no está sonando, se libera todo.
@@ -150,6 +236,8 @@ class PlaybackService : Service() {
     override fun onDestroy() {
         destroyed = true
         mainHandler.removeCallbacks(refreshRunnable)
+        PlaybackHub.serviceStarted = false
+        PlaybackHub.failPendingBrowse()
         PlaybackHub.detach(this)
         unregisterNoisy()
         releaseWakeLock()
@@ -175,6 +263,7 @@ class PlaybackService : Service() {
         mainHandler.post {
             if (destroyed) return@post
             mainHandler.removeCallbacks(refreshRunnable)
+            PlaybackHub.serviceStarted = false
             try {
                 exitForeground(removeNotification = true)
             } catch (e: RuntimeException) {

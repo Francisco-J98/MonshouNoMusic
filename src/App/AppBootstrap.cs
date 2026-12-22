@@ -22,6 +22,7 @@ using MonshouNoMusic.Metadata.Editing;
 using MonshouNoMusic.Metadata.Lyrics;
 using MonshouNoMusic.Metadata.Reading;
 using MonshouNoMusic.Metadata.Writing;
+using MonshouNoMusic.Platform.Abstractions;
 using MonshouNoMusic.Platform.Android;
 using MonshouNoMusic.Platform.Desktop;
 using MonshouNoMusic.Platform.GodotEngine;
@@ -55,6 +56,7 @@ public partial class AppBootstrap : Node, IEventListener<PermissionChangedEvent>
     private GodotMainThreadDispatcher? _dispatcher;
     private AndroidPluginBridge? _android;
     private AndroidMediaSessionBridge? _androidSession;
+    private AndroidAutoBridge? _androidAuto;
     private LibraryScanner? _scanner;
     private SqliteLibraryRepository? _repository;
     private IStorageVolumeProvider? _volumes;
@@ -130,9 +132,12 @@ public partial class AppBootstrap : Node, IEventListener<PermissionChangedEvent>
         {
             ComposeServices();
         }
-        catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException or ArgumentException)
+        catch (Exception ex)
         {
+            // Cualquier excepción (también las de carga de bibliotecas nativas): sin esto la interfaz se quedaba
+            // esperando a la biblioteca para siempre y sin mensaje.
             Logger.Exception(LogCategory.General, ex, "Fallo al componer los servicios");
+            LibraryError ??= ex.GetType().Name + ": " + ex.Message;
             _libraryReady.TrySetResult(false);
         }
     }
@@ -176,6 +181,7 @@ public partial class AppBootstrap : Node, IEventListener<PermissionChangedEvent>
         var queue = new PlaybackQueue();
         Services.Register<IPlaybackQueue>(queue);
         Services.Register<IEqualizer>(new GodotEqualizer(graph));
+        Services.Register<IPlaybackSpeedControl>(graph);
         Services.Register<ISpectrumProvider>(new SpectrumProvider(graph));
 
         // ---- Sesión multimedia, permisos, volúmenes y operaciones físicas por plataforma
@@ -259,6 +265,26 @@ public partial class AppBootstrap : Node, IEventListener<PermissionChangedEvent>
         var playlists = new SqlitePlaylistRepository(repository, Events);
         Services.Register<IPlaylistRepository>(playlists);
         Services.Register<IPlaylistInterop>(new M3u8PlaylistInterop(repository, playlists));
+
+        // Android Auto (1.1.0): catálogo navegable desde la pantalla del coche.
+        if (_android is not null)
+        {
+            var catalog = new MediaBrowseCatalog(repository, playlists, controller.Queue)
+            {
+                PlayTracks = (ids, index, shuffle) =>
+                {
+                    if (shuffle)
+                    {
+                        controller.Queue.Shuffle = ShuffleMode.On;
+                    }
+
+                    controller.PlayQueue(ids, index);
+                },
+                PlayQueueIndex = controller.PlayAt,
+                Resume = () => controller.OnEvent(new MediaCommandEvent(MediaCommand.Play, MediaCommandSource.AndroidMediaSession, 0)),
+            };
+            _androidAuto = new AndroidAutoBridge(_android, catalog);
+        }
     }
 
     private async Task StartupAsync(JsonSettingsStore settings, AudioEngine engine, IStoragePermissionService permissions)
@@ -407,6 +433,8 @@ public partial class AppBootstrap : Node, IEventListener<PermissionChangedEvent>
 
     public override void _ExitTree()
     {
+        _androidAuto?.Dispose();
+        _androidAuto = null;
         if (Instance == this)
         {
             Shutdown();

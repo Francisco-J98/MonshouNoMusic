@@ -160,9 +160,26 @@ public sealed partial class QueueView : PageView, IEventListener<QueueChangedEve
                     TrackActions.PublishQueue(ui);
                     break;
                 case 3:
-                    q.RemoveAt(index);
-                    TrackActions.PublishQueue(ui);
-                    break;
+                    {
+                        bool wasCurrent = index == q.CurrentIndex;
+                        q.RemoveAt(index);
+                        TrackActions.PublishQueue(ui);
+                        if (wasCurrent)
+                        {
+                            // Se quitó la pista que sonaba: la cola ya apunta a la siguiente, así que se pasa a
+                            // ella. Antes seguía sonando la quitada y al terminar se saltaba una canción.
+                            if (q.Count == 0)
+                            {
+                                ui.Playback.Stop();
+                            }
+                            else if (ui.Engine?.State is PlaybackState.Playing or PlaybackState.Loading)
+                            {
+                                ui.Playback.PlayAt(q.CurrentIndex);
+                            }
+                        }
+
+                        break;
+                    }
                 case 4 when track is not null:
                     TrackActions.ShowMenu(track);
                     break;

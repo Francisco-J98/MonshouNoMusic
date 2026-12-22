@@ -4,7 +4,6 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Threading;
-using System.Threading.Channels;
 using System.Threading.Tasks;
 using Godot;
 using MonshouNoMusic.Core.Contracts.Metadata;
@@ -51,7 +50,15 @@ public sealed class ArtworkTextureCache : IArtworkCache<ImageTexture>, IDisposab
     private long _totalBytes;
 
     // --- Trabajo en segundo plano
-    private readonly Channel<Job> _jobs = Channel.CreateUnbounded<Job>(new UnboundedChannelOptions { SingleReader = false, SingleWriter = true });
+    // Pendientes en pila acotada: se atiende primero lo último pedido (lo que el usuario está viendo) y, si se
+    // llena, se descarta lo más antiguo. Antes era una cola FIFO sin límite: tras un desplazamiento largo por una
+    // biblioteca grande, las carátulas visibles esperaban detrás de miles de filas que ya habían salido de pantalla.
+    private const int MaxPendingJobs = 160;
+    private readonly Job[] _pending = new Job[MaxPendingJobs];
+    private int _pendingStart;
+    private int _pendingCount;
+    private readonly Lock _pendingLock = new();
+    private readonly SemaphoreSlim _pendingSignal = new(0);
     private readonly ConcurrentQueue<Decoded> _ready = new();
     private readonly HashSet<CacheKey> _inFlight = new(256);
     private readonly Lock _inFlightLock = new();
@@ -91,6 +98,8 @@ public sealed class ArtworkTextureCache : IArtworkCache<ImageTexture>, IDisposab
             Logger.Warning(LogCategory.Artwork, $"Caché de carátulas en disco no disponible: {ex.Message}");
         }
 
+        DiskBudgetBytes = Math.Max(16L << 20, byteBudget * 4);
+        _ = Task.Run(PruneDisk);
         _workers = new Task[Math.Clamp(workerCount, 1, 4)];
         for (int i = 0; i < _workers.Length; i++)
         {
@@ -103,6 +112,60 @@ public sealed class ArtworkTextureCache : IArtworkCache<ImageTexture>, IDisposab
     public long ByteBudget { get; }
 
     public int Count => _map.Count;
+
+    /// <summary>
+    /// Tope de la caché de miniaturas en disco. Cada pista tiene su propia miniatura por tamaño, así que una
+    /// biblioteca grande llegaba a ocupar cientos de MB sin límite; al arrancar se borran las más antiguas.
+    /// </summary>
+    public long DiskBudgetBytes { get; }
+
+    private void PruneDisk()
+    {
+        try
+        {
+            var directory = new DirectoryInfo(_diskDirectory);
+            if (!directory.Exists)
+            {
+                return;
+            }
+
+            var files = new List<FileInfo>(directory.EnumerateFiles("*.jpg"));
+            long total = 0;
+            foreach (FileInfo f in files)
+            {
+                total += f.Length;
+            }
+
+            if (total <= DiskBudgetBytes)
+            {
+                return;
+            }
+
+            files.Sort(static (a, b) => a.LastWriteTimeUtc.CompareTo(b.LastWriteTimeUtc));
+            long target = DiskBudgetBytes * 3 / 4;
+            int removed = 0;
+            foreach (FileInfo f in files)
+            {
+                if (total <= target || _cts.IsCancellationRequested)
+                {
+                    break;
+                }
+
+                long length = f.Length;
+                if (AtomicFile.DeleteQuietly(f.FullName))
+                {
+                    total -= length;
+                    removed++;
+                }
+            }
+
+            Logger.Info(LogCategory.Artwork, $"Caché de carátulas en disco recortada: {removed} miniaturas borradas");
+        }
+        catch (Exception ex)
+        {
+            Logger.Debug(LogCategory.Artwork, $"No se pudo recortar la caché en disco: {ex.Message}");
+        }
+    }
 
     public long TotalBytes => _totalBytes;
 
@@ -156,7 +219,63 @@ public sealed class ArtworkTextureCache : IArtworkCache<ImageTexture>, IDisposab
             }
         }
 
-        _jobs.Writer.TryWrite(new Job(cacheKey, sourceTrack, Volatile.Read(ref _diskGeneration)));
+        var job = new Job(cacheKey, sourceTrack, Volatile.Read(ref _diskGeneration));
+        bool dropped = false;
+        CacheKey droppedKey = default;
+        lock (_pendingLock)
+        {
+            if (_pendingCount == MaxPendingJobs)
+            {
+                droppedKey = _pending[_pendingStart].Key;
+                dropped = true;
+                _pendingStart = (_pendingStart + 1) % MaxPendingJobs;
+                _pendingCount--;
+            }
+
+            _pending[(_pendingStart + _pendingCount) % MaxPendingJobs] = job;
+            _pendingCount++;
+        }
+
+        if (dropped)
+        {
+            // Sin semáforo nuevo: el hueco del descartado lo ocupa el recién llegado. Se podrá volver a pedir.
+            lock (_inFlightLock)
+            {
+                _inFlight.Remove(droppedKey);
+            }
+        }
+        else
+        {
+            _pendingSignal.Release();
+        }
+    }
+
+    /// <summary>Trabajos en espera (diagnóstico y pruebas).</summary>
+    public int PendingJobs
+    {
+        get
+        {
+            lock (_pendingLock)
+            {
+                return _pendingCount;
+            }
+        }
+    }
+
+    private bool TryTakeNewest(out Job job)
+    {
+        lock (_pendingLock)
+        {
+            if (_pendingCount == 0)
+            {
+                job = default;
+                return false;
+            }
+
+            _pendingCount--;
+            job = _pending[(_pendingStart + _pendingCount) % MaxPendingJobs];
+            return true;
+        }
     }
 
     /// <summary>
@@ -243,7 +362,6 @@ public sealed class ArtworkTextureCache : IArtworkCache<ImageTexture>, IDisposab
     public void Dispose()
     {
         _cts.Cancel();
-        _jobs.Writer.TryComplete();
         try
         {
             Task.WaitAll(_workers, TimeSpan.FromSeconds(2));
@@ -360,26 +478,32 @@ public sealed class ArtworkTextureCache : IArtworkCache<ImageTexture>, IDisposab
         CancellationToken ct = _cts.Token;
         try
         {
-            while (await _jobs.Reader.WaitToReadAsync(ct).ConfigureAwait(false))
+            while (true)
             {
-                while (_jobs.Reader.TryRead(out Job job))
+                await _pendingSignal.WaitAsync(ct).ConfigureAwait(false);
+                if (!TryTakeNewest(out Job job))
                 {
-                    Image? image = null;
-                    try
-                    {
-                        image = await LoadAsync(job, ct).ConfigureAwait(false);
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        return;
-                    }
-                    catch (Exception ex) when (AtomicFile.IsIoException(ex) || ex is InvalidOperationException)
-                    {
-                        Logger.Debug(LogCategory.Artwork, $"Carátula no disponible: {ex.Message}");
-                    }
-
-                    _ready.Enqueue(new Decoded(job.Key, image));
+                    continue;
                 }
+
+                Image? image = null;
+                try
+                {
+                    image = await LoadAsync(job, ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    // Cualquier fallo (E/S, base de datos, imagen que rompe el decodificador) afecta solo a esta
+                    // carátula. Antes una excepción no prevista terminaba el hilo y, al caer todos, las carátulas
+                    // dejaban de cargarse hasta reiniciar la app.
+                    Logger.Debug(LogCategory.Artwork, $"Carátula no disponible: {ex.GetType().Name}: {ex.Message}");
+                }
+
+                _ready.Enqueue(new Decoded(job.Key, image));
             }
         }
         catch (OperationCanceledException)

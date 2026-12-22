@@ -8,4 +8,5 @@
     <string name="mp_action_previous">Anterior</string>
     <string name="mp_action_stop">Detener</string>
     <string name="mp_unknown_title">Sin título</string>
+    <string name="mp_open_app_first">Abre Monshou No Music en el teléfono para empezar</string>
 </resources>

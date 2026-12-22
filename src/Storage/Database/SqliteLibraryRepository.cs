@@ -74,6 +74,7 @@ public sealed class SqliteLibraryRepository : ILibraryRepository
             {
                 await using SqliteTransaction tx = (SqliteTransaction)await conn.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
                 await ExecAsync(conn, tx, LibrarySchema.V1, cancellationToken).ConfigureAwait(false);
+                await ExecAsync(conn, tx, LibrarySchema.V2, cancellationToken).ConfigureAwait(false);
                 await ExecAsync(conn, tx, "PRAGMA user_version=" + LibrarySchema.CurrentVersion.ToString(CultureInfo.InvariantCulture) + ";", cancellationToken).ConfigureAwait(false);
                 await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
                 Logger.Log(LogLevel.Info, LogCategory.Database, $"Esquema migrado de v{version} a v{LibrarySchema.CurrentVersion}");
@@ -253,6 +254,11 @@ public sealed class SqliteLibraryRepository : ILibraryRepository
                 artistExpr = "''";
                 where = "t.artist <> ''";
                 break;
+            case LibraryGroupKind.Folder:
+                key = LibrarySchema.DirectoryExpr;
+                artistExpr = "''";
+                where = "t.path <> ''";
+                break;
             default:
                 key = "t.genre";
                 artistExpr = "''";
@@ -275,7 +281,9 @@ public sealed class SqliteLibraryRepository : ILibraryRepository
             cmd.Parameters.AddWithValue("$match", match);
         }
 
-        sql.Append(" GROUP BY ").Append(key).Append(" COLLATE NOCASE");
+        // Las carpetas se agrupan distinguiendo mayúsculas: en Android y Linux «Music» y «music» son dos.
+        string collate = kind == LibraryGroupKind.Folder ? string.Empty : " COLLATE NOCASE";
+        sql.Append(" GROUP BY ").Append(key).Append(collate);
         if (kind == LibraryGroupKind.Album)
         {
             sql.Append(", ").Append(artistExpr).Append(" COLLATE NOCASE");
@@ -289,6 +297,24 @@ public sealed class SqliteLibraryRepository : ILibraryRepository
         while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
         {
             long artwork = reader.IsDBNull(4) ? 0 : reader.GetInt64(4);
+            if (kind == LibraryGroupKind.Folder)
+            {
+                string directory = reader.GetString(0);
+                (string name, string parent) = SplitDirectory(directory);
+                groups.Add(new LibraryGroup(
+                    kind,
+                    name,
+                    parent,
+                    reader.GetInt32(2),
+                    TimeSpan.FromMilliseconds(reader.IsDBNull(3) ? 0 : reader.GetInt64(3)),
+                    new ArtworkKey(unchecked((ulong)artwork)),
+                    new TrackId(reader.GetInt64(5)))
+                {
+                    Path = directory,
+                });
+                continue;
+            }
+
             groups.Add(new LibraryGroup(
                 kind,
                 reader.GetString(0),
@@ -300,6 +326,24 @@ public sealed class SqliteLibraryRepository : ILibraryRepository
         }
 
         return groups;
+    }
+
+    /// <summary>«/a/b/Música/» → («Música», «/a/b»). La raíz («/» o «C:/») se muestra tal cual.</summary>
+    internal static (string Name, string Parent) SplitDirectory(string directory)
+    {
+        string trimmed = directory.TrimEnd('/');
+        if (trimmed.Length == 0)
+        {
+            return (directory.Length > 0 ? directory : "/", string.Empty);
+        }
+
+        int cut = trimmed.LastIndexOf('/');
+        if (cut < 0)
+        {
+            return (trimmed, string.Empty);
+        }
+
+        return (trimmed[(cut + 1)..], cut == 0 ? "/" : trimmed[..cut]);
     }
 
     private static string EscapeLike(string value)
@@ -382,6 +426,192 @@ public sealed class SqliteLibraryRepository : ILibraryRepository
             cmd.Parameters.AddWithValue("$lp", stats.LastPlayedUtc.HasValue ? stats.LastPlayedUtc.Value.Ticks : DBNull.Value);
             cmd.Parameters.AddWithValue("$r", (int)stats.Rating);
             cmd.Parameters.AddWithValue("$f", stats.IsFavorite ? 1 : 0);
+            cmd.Parameters.AddWithValue("$id", id.Value);
+            await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        }, cancellationToken);
+
+    public ValueTask<Result> RecordPlayAsync(TrackId id, DateTime playedUtc, CancellationToken cancellationToken) =>
+        WriteAsync(async (conn, tx, ct) =>
+        {
+            await using SqliteCommand cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = "UPDATE tracks SET play_count = play_count + 1, last_played = $lp WHERE id = $id";
+            cmd.Parameters.AddWithValue("$lp", playedUtc.Ticks);
+            cmd.Parameters.AddWithValue("$id", id.Value);
+            if (await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false) == 0)
+            {
+                return; // la pista ya no está en la biblioteca: sin historial huérfano
+            }
+
+            await using SqliteCommand history = conn.CreateCommand();
+            history.Transaction = tx;
+            history.CommandText = "INSERT INTO play_history(track_id, played_utc) VALUES ($id, $lp)";
+            history.Parameters.AddWithValue("$id", id.Value);
+            history.Parameters.AddWithValue("$lp", playedUtc.Ticks);
+            await history.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        }, cancellationToken);
+
+    public ValueTask<Result> SetResumePositionAsync(TrackId id, double? positionSeconds, CancellationToken cancellationToken) =>
+        WriteAsync(async (conn, tx, ct) =>
+        {
+            await using SqliteCommand cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.Parameters.AddWithValue("$id", id.Value);
+            if (positionSeconds is { } seconds && double.IsFinite(seconds) && seconds > 0)
+            {
+                cmd.CommandText = """
+                    INSERT INTO track_resume(track_id, position_ms, updated_utc)
+                    SELECT $id, $ms, $now WHERE EXISTS (SELECT 1 FROM tracks WHERE id = $id)
+                    ON CONFLICT(track_id) DO UPDATE SET position_ms = excluded.position_ms, updated_utc = excluded.updated_utc
+                    """;
+                cmd.Parameters.AddWithValue("$ms", (long)(seconds * 1000.0));
+                cmd.Parameters.AddWithValue("$now", DateTime.UtcNow.Ticks);
+            }
+            else
+            {
+                cmd.CommandText = "DELETE FROM track_resume WHERE track_id = $id";
+            }
+
+            await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        }, cancellationToken);
+
+    public async ValueTask<double?> GetResumePositionAsync(TrackId id, CancellationToken cancellationToken)
+    {
+        EnsureInitialized();
+        await using SqliteConnection conn = await OpenAsync(cancellationToken).ConfigureAwait(false);
+        await using SqliteCommand cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT position_ms FROM track_resume WHERE track_id = $id";
+        cmd.Parameters.AddWithValue("$id", id.Value);
+        object? value = await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+        return value is null or DBNull ? null : Convert.ToInt64(value, CultureInfo.InvariantCulture) / 1000.0;
+    }
+
+    public async ValueTask<ListeningStats> GetListeningStatsAsync(StatsPeriod period, DateTime nowUtc, int top, CancellationToken cancellationToken)
+    {
+        EnsureInitialized();
+        top = Math.Clamp(top, 1, 100);
+        DateTime? since = ListeningStats.Since(period, nowUtc);
+        await using SqliteConnection conn = await OpenAsync(cancellationToken).ConfigureAwait(false);
+
+        // «plays»: una fila por pista con sus reproducciones en el periodo.
+        string plays = since is null
+            ? "SELECT id AS track_id, play_count AS n FROM tracks WHERE play_count > 0"
+            : "SELECT track_id, COUNT(*) AS n FROM play_history WHERE played_utc >= $since GROUP BY track_id";
+
+        int libraryTracks = 0;
+        long libraryMs = 0;
+        await using (SqliteCommand cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "SELECT COUNT(*), COALESCE(SUM(duration_ms), 0) FROM tracks";
+            await using SqliteDataReader r = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            if (await r.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                libraryTracks = r.GetInt32(0);
+                libraryMs = r.GetInt64(1);
+            }
+        }
+
+        long totalPlays = 0;
+        int distinct = 0;
+        long listenedMs = 0;
+        await using (SqliteCommand cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "SELECT COALESCE(SUM(p.n), 0), COUNT(*), COALESCE(SUM(p.n * t.duration_ms), 0) FROM (" + plays + ") p JOIN tracks t ON t.id = p.track_id";
+            AddSince(cmd, since);
+            await using SqliteDataReader r = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            if (await r.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                totalPlays = r.GetInt64(0);
+                distinct = r.GetInt32(1);
+                listenedMs = r.GetInt64(2);
+            }
+        }
+
+        DateTime? historySince = null;
+        await using (SqliteCommand cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "SELECT MIN(played_utc) FROM play_history";
+            object? first = await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+            if (first is not (null or DBNull))
+            {
+                long ticks = Convert.ToInt64(first, CultureInfo.InvariantCulture);
+                if (ticks > 0 && ticks <= DateTime.MaxValue.Ticks)
+                {
+                    historySince = new DateTime(ticks, DateTimeKind.Utc);
+                }
+            }
+        }
+
+        const string AlbumArtist = "CASE WHEN t.album_artist <> '' THEN t.album_artist ELSE t.artist END";
+        IReadOnlyList<RankedItem> topTracks = await RankAsync(conn,
+            "SELECT t.title, t.artist, p.n, p.n * t.duration_ms, t.id, t.artwork_hash, t.path FROM (" + plays + ") p JOIN tracks t ON t.id = p.track_id "
+            + "ORDER BY p.n DESC, t.last_played DESC LIMIT $top", since, top, titleFromPath: true, cancellationToken).ConfigureAwait(false);
+        IReadOnlyList<RankedItem> topArtists = await RankAsync(conn,
+            "SELECT t.artist, '', SUM(p.n) AS plays, SUM(p.n * t.duration_ms), t.id, MAX(t.artwork_hash), '' FROM (" + plays + ") p JOIN tracks t ON t.id = p.track_id "
+            + "WHERE t.artist <> '' GROUP BY t.artist COLLATE NOCASE ORDER BY plays DESC, t.artist COLLATE NOCASE LIMIT $top", since, top, titleFromPath: false, cancellationToken).ConfigureAwait(false);
+        IReadOnlyList<RankedItem> topAlbums = await RankAsync(conn,
+            "SELECT t.album, " + AlbumArtist + ", SUM(p.n) AS plays, SUM(p.n * t.duration_ms), t.id, MAX(t.artwork_hash), '' FROM (" + plays + ") p JOIN tracks t ON t.id = p.track_id "
+            + "WHERE t.album <> '' GROUP BY t.album COLLATE NOCASE, " + AlbumArtist + " COLLATE NOCASE ORDER BY plays DESC, t.album COLLATE NOCASE LIMIT $top", since, top, titleFromPath: false, cancellationToken).ConfigureAwait(false);
+
+        return new ListeningStats
+        {
+            Period = period,
+            LibraryTracks = libraryTracks,
+            LibraryDuration = TimeSpan.FromMilliseconds(libraryMs),
+            Plays = totalPlays,
+            DistinctTracks = distinct,
+            ListenedTime = TimeSpan.FromMilliseconds(listenedMs),
+            HistorySinceUtc = historySince,
+            TopTracks = topTracks,
+            TopArtists = topArtists,
+            TopAlbums = topAlbums,
+        };
+    }
+
+    private static void AddSince(SqliteCommand cmd, DateTime? since)
+    {
+        if (since is { } s)
+        {
+            cmd.Parameters.AddWithValue("$since", s.Ticks);
+        }
+    }
+
+    private static async Task<IReadOnlyList<RankedItem>> RankAsync(SqliteConnection conn, string sql, DateTime? since, int top, bool titleFromPath, CancellationToken cancellationToken)
+    {
+        await using SqliteCommand cmd = conn.CreateCommand();
+        cmd.CommandText = sql;
+        AddSince(cmd, since);
+        cmd.Parameters.AddWithValue("$top", top);
+        var items = new List<RankedItem>(top);
+        await using SqliteDataReader r = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        while (await r.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            string name = r.IsDBNull(0) ? string.Empty : r.GetString(0);
+            if (name.Length == 0 && titleFromPath && !r.IsDBNull(6))
+            {
+                name = System.IO.Path.GetFileNameWithoutExtension(r.GetString(6));
+            }
+
+            long artwork = r.IsDBNull(5) ? 0 : r.GetInt64(5);
+            items.Add(new RankedItem(
+                name,
+                r.IsDBNull(1) ? string.Empty : r.GetString(1),
+                r.IsDBNull(2) ? 0 : r.GetInt64(2),
+                TimeSpan.FromMilliseconds(r.IsDBNull(3) ? 0 : r.GetInt64(3)),
+                new TrackId(r.GetInt64(4)),
+                new ArtworkKey(unchecked((ulong)artwork))));
+        }
+
+        return items;
+    }
+
+    public ValueTask<Result> SetFavoriteAsync(TrackId id, bool favorite, CancellationToken cancellationToken) =>
+        WriteAsync(async (conn, tx, ct) =>
+        {
+            await using SqliteCommand cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = "UPDATE tracks SET favorite = $f WHERE id = $id";
+            cmd.Parameters.AddWithValue("$f", favorite ? 1 : 0);
             cmd.Parameters.AddWithValue("$id", id.Value);
             await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         }, cancellationToken);
@@ -515,8 +745,9 @@ public sealed class SqliteLibraryRepository : ILibraryRepository
 
     public ValueTask DisposeAsync()
     {
+        // El semáforo no se libera a propósito: no tiene recursos nativos y una escritura que termine durante
+        // el cierre (estadísticas, sesión) lanzaría ObjectDisposedException al soltarlo.
         SqliteConnection.ClearAllPools();
-        _writeGate.Dispose();
         return ValueTask.CompletedTask;
     }
 
@@ -542,7 +773,16 @@ public sealed class SqliteLibraryRepository : ILibraryRepository
 
     internal async ValueTask<Result> WriteAsync(WriteBody body, CancellationToken ct, bool useTransaction = true)
     {
-        await _writeGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await _writeGate.WaitAsync(ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException)
+        {
+            // Cancelado mientras esperaba turno, o la app ya se está cerrando.
+            return Result.Fail(ErrorCode.Cancelled);
+        }
+
         try
         {
             await using SqliteConnection conn = await OpenAsync(ct).ConfigureAwait(false);
@@ -580,7 +820,15 @@ public sealed class SqliteLibraryRepository : ILibraryRepository
     /// </summary>
     internal async ValueTask<Result<T>> WriteAsync<T>(TransactionBody<T> body, CancellationToken ct)
     {
-        await _writeGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await _writeGate.WaitAsync(ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException)
+        {
+            return Result<T>.Fail(ErrorCode.Cancelled);
+        }
+
         try
         {
             await using SqliteConnection conn = await OpenAsync(ct).ConfigureAwait(false);
@@ -676,6 +924,13 @@ public sealed class SqliteLibraryRepository : ILibraryRepository
         {
             And(sql);
             sql.Append("t.favorite = 1");
+        }
+
+        if (!string.IsNullOrEmpty(q.DirectoryFilter))
+        {
+            And(sql);
+            sql.Append(LibrarySchema.DirectoryExpr).Append(" = $directory");
+            cmd.Parameters.AddWithValue("$directory", q.DirectoryFilter);
         }
     }
 

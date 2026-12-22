@@ -51,6 +51,27 @@ public interface ILibraryRepository : IAsyncDisposable
 
     ValueTask<Result> UpdateStatsAsync(TrackId id, TrackStats stats, CancellationToken cancellationToken);
 
+    /// <summary>
+    /// Suma una reproducción y anota la fecha, en una sola sentencia. No pisa favorito ni valoración aunque
+    /// quien llama tenga una copia antigua de la pista.
+    /// </summary>
+    ValueTask<Result> RecordPlayAsync(TrackId id, DateTime playedUtc, CancellationToken cancellationToken);
+
+    /// <summary>Marca o desmarca como favorita sin tocar el resto de estadísticas.</summary>
+    ValueTask<Result> SetFavoriteAsync(TrackId id, bool favorite, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Rankings y totales de escucha de un periodo. «Todo» usa los contadores de cada pista; los demás
+    /// periodos, el historial de reproducciones (que empieza en la versión 1.1.0).
+    /// </summary>
+    ValueTask<ListeningStats> GetListeningStatsAsync(StatsPeriod period, DateTime nowUtc, int top, CancellationToken cancellationToken);
+
+    /// <summary>Guarda por dónde iba una pista larga; <c>null</c> lo olvida (pista terminada).</summary>
+    ValueTask<Result> SetResumePositionAsync(TrackId id, double? positionSeconds, CancellationToken cancellationToken);
+
+    /// <summary>Posición guardada con <see cref="SetResumePositionAsync"/>, o <c>null</c>.</summary>
+    ValueTask<double?> GetResumePositionAsync(TrackId id, CancellationToken cancellationToken);
+
     ValueTask<Result> RemoveTracksAsync(ReadOnlyMemory<TrackId> ids, CancellationToken cancellationToken);
 
     ValueTask<IReadOnlyList<LibraryFolder>> GetFoldersAsync(CancellationToken cancellationToken);

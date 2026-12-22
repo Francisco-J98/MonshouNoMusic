@@ -64,6 +64,17 @@ public sealed class GodotPlatformServices : IPlatformServices
     /// <summary>Singleton del plugin Android (null en desktop o si no está instalado).</summary>
     public GodotObject? AndroidPlugin => _androidPlugin;
 
+    public bool MoveToBackground()
+    {
+        // HasMethod: un APK montado con un plugin anterior a la 1.0.8 no tiene el método.
+        if (_androidPlugin is null || !_androidPlugin.HasMethod(AndroidPluginContract.Methods.MoveTaskToBack))
+        {
+            return false;
+        }
+
+        return _androidPlugin.Call(AndroidPluginContract.Methods.MoveTaskToBack).AsBool();
+    }
+
     public void OpenAppSettings()
     {
         if (_androidPlugin is not null)

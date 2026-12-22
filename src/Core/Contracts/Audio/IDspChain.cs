@@ -22,6 +22,15 @@ public interface IEqualizer
 }
 
 /// <summary>
+/// Velocidad de reproducción de la salida. Solo hilo principal (toca nodos de audio).
+/// </summary>
+public interface IPlaybackSpeedControl
+{
+    /// <summary>Aplica la velocidad (1 = normal) y, si se pide, compensa el tono.</summary>
+    void ApplySpeed(float speed, bool preservePitch);
+}
+
+/// <summary>
 /// Proveedor de espectro FFT (sobre <c>AudioEffectSpectrumAnalyzerInstance</c>).
 /// <see cref="ReadMagnitudes"/> se invoca cada frame del visualizador: Zero-GC obligatorio.
 /// </summary>

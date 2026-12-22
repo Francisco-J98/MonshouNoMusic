@@ -43,6 +43,7 @@ public sealed partial class VirtualList : Control
     // Estado del puntero
     private bool _pointerDown;
     private bool _dragging;
+    private int _hoverIndex = -1;
 
     // Toque con el dedo (ratón emulado por Godot desde la pantalla táctil): sin resaltado persistente de
     // selección, que en móvil se veía como una «selección fantasma» sobre la última fila tocada.
@@ -58,7 +59,13 @@ public sealed partial class VirtualList : Control
     private readonly float[] _sampleY = new float[VelocitySamples];
     private readonly double[] _sampleT = new double[VelocitySamples];
     private int _sampleCount;
-    private double _clock;
+
+    /// <summary>
+    /// Reloj real para las muestras de velocidad. Antes se usaba el tiempo acumulado por frame: todos los
+    /// eventos táctiles de un mismo frame (pantallas de 120 Hz) compartían marca y la inercia al soltar
+    /// salía irregular o nula.
+    /// </summary>
+    private static double Now() => Time.GetTicksUsec() * 1e-6;
 
     public VirtualList()
     {
@@ -211,9 +218,37 @@ public sealed partial class VirtualList : Control
         SelectionChanged?.Invoke(clamped);
     }
 
+    public override void _Draw()
+    {
+        // Resaltado de la fila bajo el ratón (escritorio). Se dibuja en la lista, por debajo de las filas, así
+        // que ninguna fila tiene que redibujarse ni saber que está resaltada.
+        if (_hoverIndex < 0 || _hoverIndex >= Count)
+        {
+            return;
+        }
+
+        int cols = Math.Max(1, _columns);
+        float h = EffectiveItemHeight;
+        int line = _hoverIndex / cols;
+        int col = _hoverIndex - (line * cols);
+        var rect = new Rect2((col * _cellWidth) + 6f, (float)((line * (double)h) - _scroll) + 2f, _cellWidth - 12f, h - 4f);
+        Color tint = MonshouNoMusic.UI.Controls.UiPalette.OnBackground with { A = 0.055f };
+        MonshouNoMusic.UI.Controls.RoundedPainter.Fill(this, rect, tint, 12f);
+    }
+
+    private void SetHover(int index)
+    {
+        if (index != _hoverIndex)
+        {
+            _hoverIndex = index;
+            QueueRedraw();
+        }
+    }
+
     public override void _Ready()
     {
         _scrollBar.SetAnchorsPreset(LayoutPreset.RightWide);
+        MouseExited += () => SetHover(-1);
         _scrollBar.OffsetLeft = -10;
         _scrollBar.MouseFilter = MouseFilterEnum.Stop;
         _scrollBar.FocusMode = FocusModeEnum.None;
@@ -228,6 +263,8 @@ public sealed partial class VirtualList : Control
         // el siguiente _Process vuelve a enlazar las visibles.
         UnbindAll();
         _bindDirty = true;
+        _pointerDown = false;
+        _dragging = false;
     }
 
     private void OnResized()
@@ -238,7 +275,15 @@ public sealed partial class VirtualList : Control
 
     public override void _Process(double delta)
     {
-        _clock += delta;
+        if (!IsVisibleInTree())
+        {
+            // Página oculta (otra pestaña, layout distinto): ni layout ni binding, y se olvida una pulsación a
+            // medias para que no dispare el menú contextual de una lista que ya no se ve.
+            _pointerDown = false;
+            _dragging = false;
+            return;
+        }
+
         EnsureLayout();
         int lines = LineCount();
         float h = EffectiveItemHeight;
@@ -450,6 +495,12 @@ public sealed partial class VirtualList : Control
         _kinetic.Position = value;
         SyncScrollBar();
         _bindDirty = true;
+        if (_hoverIndex >= 0)
+        {
+            // El contenido se movió bajo el cursor: la fila resaltada es la que queda ahora debajo.
+            _hoverIndex = _dragging ? -1 : IndexAt(GetLocalMousePosition());
+            QueueRedraw();
+        }
     }
 
     private void SyncScrollBar()
@@ -486,6 +537,10 @@ public sealed partial class VirtualList : Control
             case InputEventMouseMotion mm when _pointerDown:
                 HandleDrag(mm.Position);
                 AcceptEvent();
+                break;
+            case InputEventMouseMotion hover:
+                // Solo ratón real: con el dedo (ratón emulado) el resaltado se quedaría pegado a la última fila.
+                SetHover(hover.Device == InputEvent.DeviceIdEmulation ? -1 : IndexAt(hover.Position));
                 break;
             case InputEventPanGesture pan:
                 SetScroll(_scroll + (pan.Delta.Y * EffectiveItemHeight * 0.5f));
@@ -531,6 +586,11 @@ public sealed partial class VirtualList : Control
         if (mb.Pressed)
         {
             _touchPress = mb.Device == InputEvent.DeviceIdEmulation;
+            if (_touchPress)
+            {
+                SetHover(-1);
+            }
+
             _pressStoppedFling = _kinetic.IsMoving;
             GrabFocus(true);
             _pointerDown = true;
@@ -673,7 +733,7 @@ public sealed partial class VirtualList : Control
     {
         int i = _sampleCount % VelocitySamples;
         _sampleY[i] = y;
-        _sampleT[i] = _clock;
+        _sampleT[i] = Now();
         _sampleCount++;
     }
 
@@ -688,7 +748,7 @@ public sealed partial class VirtualList : Control
         int newest = (_sampleCount - 1) % VelocitySamples;
         int oldest = (_sampleCount - n) % VelocitySamples;
         double dt = _sampleT[newest] - _sampleT[oldest];
-        if (dt <= 1e-4 || _clock - _sampleT[newest] > 0.1)
+        if (dt <= 1e-4 || Now() - _sampleT[newest] > 0.1)
         {
             return 0; // el dedo se detuvo antes de soltar
         }

@@ -33,10 +33,31 @@ public sealed class PlaybackController :
     private readonly IMediaSessionBridge? _session;
     private readonly AppEventHub _events;
     private readonly CancellationTokenSource _cts = new();
+    private readonly ObservedQueue _observedQueue;
     private Track? _currentTrack;
+
+    // Siguiente pista pedida al motor para enlazarla sin huecos (-1: el motor aún no la ha pedido).
+    private long _preparedNextId = NotRequested;
+    private const long NotRequested = -1;
     private int _consecutiveFailures;
     private bool _resumeOnFocusGain;
     private int _generation;
+
+    // ---- Velocidad y pistas largas (1.1.0) ----
+    private volatile float _speed = 1f;
+    private volatile bool _resumeLongTracks = true;
+
+    // ---- Temporizador de apagado (1.1.0) ----
+    private const double SleepFadeSeconds = 6.0;
+    private const int SleepFadeStepMilliseconds = 200;
+    private const int SleepRestoreDelayMilliseconds = 1500;
+    private readonly Lock _sleepGate = new();
+    private readonly Timer _sleepTimer;
+    private SleepTimerMode _sleepMode;
+    private long _sleepDeadline;
+    private bool _sleepFading;
+    private bool _sleepRestorePending;
+    private volatile bool _stopAfterCurrent;
 
     public PlaybackController(IAudioEngine engine, IPlaybackQueue queue, ILibraryRepository library, IMediaSessionBridge? session, AppEventHub events)
     {
@@ -45,14 +66,279 @@ public sealed class PlaybackController :
         _library = library ?? throw new ArgumentNullException(nameof(library));
         _session = session;
         _events = events ?? throw new ArgumentNullException(nameof(events));
+        _observedQueue = new ObservedQueue(_queue, this);
+        _sleepTimer = new Timer(static state => ((PlaybackController)state!).OnSleepTick(), this, Timeout.Infinite, Timeout.Infinite);
         _engine.SetListener(this);
         _events.MediaCommands.Subscribe(this);
         _events.AudioFocus.Subscribe(this);
     }
 
-    public IPlaybackQueue Queue => _queue;
+    /// <summary>
+    /// Cola de reproducción. Los cambios hechos a través de esta propiedad (aleatorio, repetición, reordenar,
+    /// quitar, «reproducir a continuación») vuelven a preparar la siguiente pista del motor si ya no coincide.
+    /// </summary>
+    public IPlaybackQueue Queue => _observedQueue;
+
+    /// <summary>
+    /// Se invoca en un hilo del pool cada vez que empieza una pista, también con la app en segundo plano
+    /// (donde el bucle principal de Godot está parado). La interfaz lo usa para guardar la sesión.
+    /// </summary>
+    public Action? TrackStartedInBackground { get; set; }
 
     public Track? CurrentTrack => Volatile.Read(ref _currentTrack);
+
+    /// <summary>Velocidad de reproducción vigente (la que se comunica a la notificación y al Bluetooth).</summary>
+    public float PlaybackSpeed => _speed;
+
+    /// <summary>
+    /// Ajustes de audio que afectan al controlador: velocidad (para que la barra de la notificación avance al
+    /// ritmo real) y si se recuerda la posición de las pistas largas. El motor recibe los suyos aparte.
+    /// </summary>
+    public void ApplyAudioSettings(AudioSettings settings)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        _resumeLongTracks = settings.ResumeLongTracks;
+        float speed = AudioSettings.ClampSpeed(settings.PlaybackSpeed);
+        if (speed == _speed)
+        {
+            return;
+        }
+
+        _speed = speed;
+        if (_session is not null && _engine.State == PlaybackState.Playing)
+        {
+            PlaybackSnapshot s = _engine.Snapshot;
+            _session.UpdatePlaybackState(PlaybackState.Playing, s.PositionSeconds, s.DurationSeconds, speed);
+        }
+    }
+
+    // ------------------------------------------------------------ Temporizador de apagado
+
+    /// <summary>Estado del temporizador de apagado. Consultable cada frame (sin asignaciones).</summary>
+    public SleepTimerStatus SleepTimer
+    {
+        get
+        {
+            lock (_sleepGate)
+            {
+                return _sleepMode switch
+                {
+                    SleepTimerMode.Timed => new SleepTimerStatus(SleepTimerMode.Timed, TimeSpan.FromSeconds(Math.Max(0, SecondsUntil(_sleepDeadline)))),
+                    SleepTimerMode.EndOfTrack => new SleepTimerStatus(SleepTimerMode.EndOfTrack, TimeSpan.Zero),
+                    _ => SleepTimerStatus.Off,
+                };
+            }
+        }
+    }
+
+    private static double SecondsUntil(long deadline) =>
+        (deadline - System.Diagnostics.Stopwatch.GetTimestamp()) / (double)System.Diagnostics.Stopwatch.Frequency;
+
+    /// <summary>
+    /// Pausa la música pasado <paramref name="duration"/>, bajando el volumen en los últimos segundos. Usa un
+    /// temporizador del sistema y no el bucle de Godot, que en Android se detiene con la app en segundo plano.
+    /// </summary>
+    public void StartSleepTimer(TimeSpan duration)
+    {
+        if (duration <= TimeSpan.Zero)
+        {
+            CancelSleepTimer();
+            return;
+        }
+
+        bool wasEndOfTrack;
+        lock (_sleepGate)
+        {
+            wasEndOfTrack = _sleepMode == SleepTimerMode.EndOfTrack;
+            RestoreSleepVolumeLocked();
+            _sleepMode = SleepTimerMode.Timed;
+            _sleepDeadline = System.Diagnostics.Stopwatch.GetTimestamp() + (long)(duration.TotalSeconds * System.Diagnostics.Stopwatch.Frequency);
+            ScheduleSleepLocked(duration.TotalSeconds);
+        }
+
+        if (wasEndOfTrack)
+        {
+            ReleaseStopAfterCurrent();
+        }
+    }
+
+    /// <summary>Deja terminar la canción que suena y no empieza la siguiente.</summary>
+    public void SleepAtEndOfTrack()
+    {
+        lock (_sleepGate)
+        {
+            RestoreSleepVolumeLocked();
+            _sleepMode = SleepTimerMode.EndOfTrack;
+            _sleepTimer.Change(Timeout.Infinite, Timeout.Infinite);
+        }
+
+        _stopAfterCurrent = true;
+        if (Interlocked.Read(ref _preparedNextId) != NotRequested)
+        {
+            // El motor ya tenía enlazada la siguiente: se retira para que no arranque sola.
+            Interlocked.Exchange(ref _preparedNextId, 0);
+            _engine.PrepareNext(null);
+        }
+    }
+
+    public void CancelSleepTimer()
+    {
+        bool wasEndOfTrack;
+        lock (_sleepGate)
+        {
+            wasEndOfTrack = _sleepMode == SleepTimerMode.EndOfTrack;
+            _sleepMode = SleepTimerMode.Off;
+            RestoreSleepVolumeLocked();
+            _sleepTimer.Change(Timeout.Infinite, Timeout.Infinite);
+        }
+
+        if (wasEndOfTrack)
+        {
+            ReleaseStopAfterCurrent();
+        }
+    }
+
+    private void ReleaseStopAfterCurrent()
+    {
+        _stopAfterCurrent = false;
+        if (Interlocked.Read(ref _preparedNextId) != NotRequested)
+        {
+            // El motor pidió la siguiente mientras estaba retenida y no volverá a pedirla: se enlaza ahora.
+            PrepareNextFromQueue();
+        }
+    }
+
+    /// <summary>Programa el siguiente aviso: al empezar el fundido final, o ya dentro de él.</summary>
+    private void ScheduleSleepLocked(double remainingSeconds)
+    {
+        double wait = remainingSeconds > SleepFadeSeconds ? remainingSeconds - SleepFadeSeconds : Math.Min(remainingSeconds, SleepFadeStepMilliseconds / 1000.0);
+        _sleepTimer.Change(Math.Max(1, (int)Math.Min(int.MaxValue - 1, wait * 1000.0)), Timeout.Infinite);
+    }
+
+    private void RestoreSleepVolumeLocked()
+    {
+        if (_sleepFading || _sleepRestorePending)
+        {
+            _sleepFading = false;
+            _sleepRestorePending = false;
+            _engine.SetDuckingFactor(1f);
+        }
+    }
+
+    private void OnSleepTick()
+    {
+        bool pause = false;
+        try
+        {
+            lock (_sleepGate)
+            {
+                if (_sleepRestorePending)
+                {
+                    // La pausa ya hizo su fundido: el volumen vuelve a su sitio para la próxima vez.
+                    _sleepRestorePending = false;
+                    _engine.SetDuckingFactor(1f);
+                    return;
+                }
+
+                if (_sleepMode != SleepTimerMode.Timed)
+                {
+                    return;
+                }
+
+                double remaining = SecondsUntil(_sleepDeadline);
+                if (remaining > SleepFadeSeconds + 0.05)
+                {
+                    ScheduleSleepLocked(remaining);
+                    return;
+                }
+
+                if (remaining > 0)
+                {
+                    _sleepFading = true;
+                    _engine.SetDuckingFactor((float)Math.Clamp(remaining / SleepFadeSeconds, 0.03, 1.0));
+                    ScheduleSleepLocked(remaining);
+                    return;
+                }
+
+                _sleepMode = SleepTimerMode.Off;
+                _sleepFading = false;
+                _sleepRestorePending = true;
+                _sleepTimer.Change(SleepRestoreDelayMilliseconds, Timeout.Infinite);
+                pause = true;
+            }
+
+            if (pause)
+            {
+                Logger.Info(LogCategory.Audio, "Temporizador de apagado: reproducción en pausa.");
+                Pause();
+            }
+        }
+        catch (ObjectDisposedException)
+        {
+            // Apagado de la app con el temporizador en marcha.
+        }
+        catch (Exception ex)
+        {
+            Logger.Exception(LogCategory.Audio, ex, "Temporizador de apagado");
+        }
+    }
+
+    // ------------------------------------------------------------ Posición de pistas largas
+
+    /// <summary>
+    /// Guarda por dónde va la pista actual si es larga (audiolibro, sesión). Se llama al pausar, parar, cambiar
+    /// de pista y al guardar la sesión; es barato y no bloquea.
+    /// </summary>
+    public void RememberPosition()
+    {
+        Track? track = Volatile.Read(ref _currentTrack);
+        if (track is null || !_resumeLongTracks)
+        {
+            return;
+        }
+
+        PlaybackSnapshot s = _engine.Snapshot;
+        if (s.CurrentTrack != track.Id || s.DurationSeconds < AudioSettings.LongTrackSeconds)
+        {
+            return;
+        }
+
+        _ = StoreResumeSafeAsync(track.Id, ResumePoint(s.PositionSeconds, s.DurationSeconds));
+    }
+
+    /// <summary>
+    /// Posición que merece guardarse, o <c>null</c> si la pista está al principio o prácticamente acabada
+    /// (en ese caso la próxima vez empieza desde cero).
+    /// </summary>
+    internal static double? ResumePoint(double positionSeconds, double durationSeconds)
+    {
+        const double Margin = 30.0;
+        return positionSeconds > Margin && positionSeconds < durationSeconds - Margin ? positionSeconds : null;
+    }
+
+    private void ForgetPosition(Track? track)
+    {
+        if (track is not null && track.Audio.Duration.TotalSeconds >= AudioSettings.LongTrackSeconds)
+        {
+            _ = StoreResumeSafeAsync(track.Id, null);
+        }
+    }
+
+    private async Task StoreResumeSafeAsync(TrackId id, double? seconds)
+    {
+        try
+        {
+            await _library.SetResumePositionAsync(id, seconds, _cts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            // Apagado.
+        }
+        catch (Exception ex)
+        {
+            Logger.Exception(LogCategory.Database, ex, "Posición de pista larga");
+        }
+    }
 
     /// <summary>
     /// Fase 3: lector de carátulas para la notificación / pantalla de bloqueo. La imagen se extrae en
@@ -121,6 +407,7 @@ public sealed class PlaybackController :
     public void Pause()
     {
         _resumeOnFocusGain = false;
+        RememberPosition();
         _engine.Pause();
     }
 
@@ -175,12 +462,13 @@ public sealed class PlaybackController :
         {
             PlaybackSnapshot snap = _engine.Snapshot;
             double target = snap.DurationSeconds > 0 ? Math.Clamp(seconds, 0, snap.DurationSeconds) : Math.Max(0, seconds);
-            _session.UpdatePlaybackState(state, target, snap.DurationSeconds, state == PlaybackState.Playing ? 1f : 0f);
+            _session.UpdatePlaybackState(state, target, snap.DurationSeconds, state == PlaybackState.Playing ? _speed : 0f);
         }
     }
 
     public void Stop()
     {
+        RememberPosition();
         _engine.Stop();
         _session?.AbandonAudioFocus();
     }
@@ -190,10 +478,21 @@ public sealed class PlaybackController :
     public void OnTrackStarted(Track track, bool automaticTransition)
     {
         _consecutiveFailures = 0;
+        Interlocked.Exchange(ref _preparedNextId, NotRequested);
         if (automaticTransition)
         {
-            _queue.MoveNext(userInitiated: false);
+            // Normalmente la pista enlazada es la siguiente de la cola. Si la cola cambió en el último instante
+            // (aleatorio, reordenar) y ya no lo es, se apunta la cola a lo que realmente suena cuando está en
+            // ella, en vez de dejar la interfaz señalando otra canción.
+            if (_queue.PeekNext() == track.Id || !_queue.JumpToTrack(track.Id))
+            {
+                _queue.MoveNext(userInitiated: false);
+            }
+
             PublishQueue();
+
+            // La anterior sonó hasta el final: si era larga, la próxima vez empieza desde el principio.
+            ForgetPosition(Volatile.Read(ref _currentTrack));
         }
 
         Volatile.Write(ref _currentTrack, track);
@@ -204,20 +503,75 @@ public sealed class PlaybackController :
         }
 
         PlaybackSnapshot s = _engine.Snapshot;
-        _session?.UpdatePlaybackState(PlaybackState.Playing, 0, track.Audio.Duration.TotalSeconds > 0 ? track.Audio.Duration.TotalSeconds : s.DurationSeconds, 1f);
+        _session?.UpdatePlaybackState(PlaybackState.Playing, 0, track.Audio.Duration.TotalSeconds > 0 ? track.Audio.Duration.TotalSeconds : s.DurationSeconds, _speed);
         IncrementPlayCount(track);
+        if (TrackStartedInBackground is { } checkpoint)
+        {
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    checkpoint();
+                }
+                catch (Exception ex)
+                {
+                    Logger.Exception(LogCategory.Audio, ex, "Guardado de sesión al cambiar de pista");
+                }
+            });
+        }
     }
 
     public void OnQueueEnded(Track lastTrack)
     {
-        // Cola terminada (sin repetición): se deja preparada la primera pista.
+        ForgetPosition(lastTrack);
+        Interlocked.Exchange(ref _preparedNextId, NotRequested);
+        if (_stopAfterCurrent)
+        {
+            // Temporizador «al terminar la canción»: la cola queda apuntando a la siguiente, sin reproducirla,
+            // para que al pulsar Reproducir se continúe por donde tocaba.
+            _stopAfterCurrent = false;
+            lock (_sleepGate)
+            {
+                if (_sleepMode == SleepTimerMode.EndOfTrack)
+                {
+                    _sleepMode = SleepTimerMode.Off;
+                }
+            }
+
+            if (_queue.MoveNext(userInitiated: false))
+            {
+                PublishQueue();
+            }
+
+            Logger.Info(LogCategory.Audio, "Temporizador de apagado: fin de la canción.");
+            _session?.UpdatePlaybackState(PlaybackState.Stopped, 0, 0, 0f);
+            return;
+        }
+
+
+        // El motor se quedó sin pista enlazada. Si la cola aún tiene siguiente es que no llegó a tiempo
+        // (almacenamiento lento, salto cerca del final) o que su fichero falló: antes la reproducción se
+        // detenía sin avisar; ahora se continúa con ella (y si falla, OnTrackFailed salta a la que sigue).
+        if (_queue.PeekNext().IsValid && _consecutiveFailures < MaxConsecutiveFailures && _queue.MoveNext(userInitiated: false))
+        {
+            PublishQueue();
+            PlayCurrentFromQueue(0);
+            return;
+        }
+
         _session?.UpdatePlaybackState(PlaybackState.Stopped, 0, 0, 0f);
-        _ = lastTrack;
     }
 
     public void OnNextTrackRequested(Track current)
     {
-        TrackId nextId = _queue.PeekNext();
+        _ = current;
+        PrepareNextFromQueue();
+    }
+
+    private void PrepareNextFromQueue()
+    {
+        TrackId nextId = _stopAfterCurrent ? TrackId.None : _queue.PeekNext();
+        Interlocked.Exchange(ref _preparedNextId, nextId.IsValid ? nextId.Value : 0);
         if (!nextId.IsValid)
         {
             _engine.PrepareNext(null);
@@ -225,8 +579,30 @@ public sealed class PlaybackController :
         }
 
         int generation = Volatile.Read(ref _generation);
-        _ = ResolveAsync(nextId, generation, static (self, track, _) => self._engine.PrepareNext(track), 0);
-        _ = current;
+        _ = ResolveAsync(nextId, generation, static (self, track, _) =>
+        {
+            // Solo si sigue siendo la siguiente: la cola pudo cambiar mientras se leía de la base de datos.
+            if (Interlocked.Read(ref self._preparedNextId) == track.Id.Value)
+            {
+                self._engine.PrepareNext(track);
+            }
+        }, 0, resume: false);
+    }
+
+    /// <summary>La cola cambió desde fuera: si el motor ya tenía enlazada otra «siguiente», se sustituye.</summary>
+    private void OnQueueMutated()
+    {
+        long prepared = Interlocked.Read(ref _preparedNextId);
+        if (prepared == NotRequested || _stopAfterCurrent)
+        {
+            return; // el motor aún no ha pedido la siguiente: la pedirá con la cola ya actualizada
+        }
+
+        TrackId next = _queue.PeekNext();
+        if ((next.IsValid ? next.Value : 0) != prepared)
+        {
+            PrepareNextFromQueue();
+        }
     }
 
     public void OnStateChanged(PlaybackState previous, PlaybackState current, ErrorCode error)
@@ -235,7 +611,7 @@ public sealed class PlaybackController :
         // la que sonaba antes y la barra de la notificación saltaba a ese punto.
         PlaybackSnapshot s = _engine.Snapshot;
         double position = current == PlaybackState.Loading ? 0 : s.PositionSeconds;
-        _session?.UpdatePlaybackState(current, position, s.DurationSeconds, current == PlaybackState.Playing ? 1f : 0f);
+        _session?.UpdatePlaybackState(current, position, s.DurationSeconds, current == PlaybackState.Playing ? _speed : 0f);
         if (current == PlaybackState.Playing)
         {
             _session?.Activate();
@@ -302,11 +678,11 @@ public sealed class PlaybackController :
                 Seek(Math.Max(0, _engine.Snapshot.PositionSeconds + e.ArgumentSeconds));
                 break;
             case MediaCommand.ToggleShuffle:
-                _queue.Shuffle = _queue.Shuffle == ShuffleMode.On ? ShuffleMode.Off : ShuffleMode.On;
+                _observedQueue.Shuffle = _queue.Shuffle == ShuffleMode.On ? ShuffleMode.Off : ShuffleMode.On;
                 PublishQueue();
                 break;
             case MediaCommand.CycleRepeat:
-                _queue.Repeat = _queue.Repeat switch
+                _observedQueue.Repeat = _queue.Repeat switch
                 {
                     RepeatMode.Off => RepeatMode.All,
                     RepeatMode.All => RepeatMode.One,
@@ -345,6 +721,7 @@ public sealed class PlaybackController :
                 if (_engine.State == PlaybackState.Playing)
                 {
                     _resumeOnFocusGain = true;
+                    RememberPosition();
                     _engine.Pause();
                 }
 
@@ -352,6 +729,7 @@ public sealed class PlaybackController :
             case AudioFocusChange.LostPermanent:
             case AudioFocusChange.BecomingNoisy:
                 _resumeOnFocusGain = false;
+                RememberPosition();
                 _engine.Pause();
                 break;
         }
@@ -362,6 +740,7 @@ public sealed class PlaybackController :
         _events.MediaCommands.Unsubscribe(this);
         _events.AudioFocus.Unsubscribe(this);
         _engine.SetListener(null);
+        _sleepTimer.Dispose();
         _cts.Cancel();
         _cts.Dispose();
     }
@@ -382,11 +761,13 @@ public sealed class PlaybackController :
             return;
         }
 
+        RememberPosition(); // la pista que se deja a medias
         int generation = Interlocked.Increment(ref _generation);
-        _ = ResolveAsync(id, generation, static (self, track, start) => self._engine.Play(track, start), startSeconds);
+        Interlocked.Exchange(ref _preparedNextId, NotRequested);
+        _ = ResolveAsync(id, generation, static (self, track, start) => self._engine.Play(track, start), startSeconds, resume: startSeconds <= 0);
     }
 
-    private async Task ResolveAsync(TrackId id, int generation, Action<PlaybackController, Track, double> onResolved, double startSeconds)
+    private async Task ResolveAsync(TrackId id, int generation, Action<PlaybackController, Track, double> onResolved, double startSeconds, bool resume)
     {
         try
         {
@@ -399,7 +780,30 @@ public sealed class PlaybackController :
             if (track is null)
             {
                 Logger.Log(LogLevel.Warning, LogCategory.Audio, $"La pista {id.Value} ya no existe en la biblioteca.");
+                if (_queue.Current == id && ++_consecutiveFailures < MaxConsecutiveFailures && _queue.MoveNext(userInitiated: true))
+                {
+                    // Pista borrada de la biblioteca pero aún en la cola (o en la sesión guardada): antes el
+                    // botón de reproducir no hacía nada; ahora se pasa a la siguiente.
+                    PublishQueue();
+                    PlayCurrentFromQueue(0);
+                }
+
                 return;
+            }
+
+            if (resume && _resumeLongTracks && track.Audio.Duration.TotalSeconds >= AudioSettings.LongTrackSeconds)
+            {
+                // Pista larga dejada a medias: se retoma donde iba.
+                double? saved = await _library.GetResumePositionAsync(id, _cts.Token).ConfigureAwait(false);
+                if (generation != Volatile.Read(ref _generation))
+                {
+                    return;
+                }
+
+                if (saved is { } point && ResumePoint(point, track.Audio.Duration.TotalSeconds) is { } start)
+                {
+                    startSeconds = start;
+                }
             }
 
             onResolved(this, track, startSeconds);
@@ -416,15 +820,16 @@ public sealed class PlaybackController :
 
     private void IncrementPlayCount(Track track)
     {
-        TrackStats stats = track.Stats with { PlayCount = track.Stats.PlayCount + 1, LastPlayedUtc = DateTime.UtcNow };
-        _ = UpdateStatsSafeAsync(track.Id, stats);
+        // Incremento atómico en la base de datos: la copia de la pista que tiene el motor se resolvió hasta
+        // 30 s antes (pista enlazada) y guardar sus estadísticas encima borraba un favorito marcado después.
+        _ = RecordPlaySafeAsync(track.Id, DateTime.UtcNow);
     }
 
-    private async Task UpdateStatsSafeAsync(TrackId id, TrackStats stats)
+    private async Task RecordPlaySafeAsync(TrackId id, DateTime playedUtc)
     {
         try
         {
-            await _library.UpdateStatsAsync(id, stats, _cts.Token).ConfigureAwait(false);
+            await _library.RecordPlayAsync(id, playedUtc, _cts.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -437,4 +842,82 @@ public sealed class PlaybackController :
     }
 
     private void PublishQueue() => _events.DeferredQueueChanged.Enqueue(new QueueChangedEvent(_queue.Count, _queue.CurrentIndex));
+
+    /// <summary>Vista de la cola que avisa al controlador de cada cambio hecho desde fuera.</summary>
+    private sealed class ObservedQueue(IPlaybackQueue inner, PlaybackController owner) : IPlaybackQueue
+    {
+        public int Count => inner.Count;
+
+        public int CurrentIndex => inner.CurrentIndex;
+
+        public RepeatMode Repeat
+        {
+            get => inner.Repeat;
+            set
+            {
+                inner.Repeat = value;
+                owner.OnQueueMutated();
+            }
+        }
+
+        public ShuffleMode Shuffle
+        {
+            get => inner.Shuffle;
+            set
+            {
+                inner.Shuffle = value;
+                owner.OnQueueMutated();
+            }
+        }
+
+        public TrackId Current => inner.Current;
+
+        public void SetQueue(ReadOnlySpan<TrackId> tracks, int startIndex)
+        {
+            inner.SetQueue(tracks, startIndex);
+            owner.OnQueueMutated();
+        }
+
+        public void Enqueue(ReadOnlySpan<TrackId> tracks)
+        {
+            inner.Enqueue(tracks);
+            owner.OnQueueMutated();
+        }
+
+        public void EnqueueNext(ReadOnlySpan<TrackId> tracks)
+        {
+            inner.EnqueueNext(tracks);
+            owner.OnQueueMutated();
+        }
+
+        public void RemoveAt(int index)
+        {
+            inner.RemoveAt(index);
+            owner.OnQueueMutated();
+        }
+
+        public void Move(int fromIndex, int toIndex)
+        {
+            inner.Move(fromIndex, toIndex);
+            owner.OnQueueMutated();
+        }
+
+        public void Clear()
+        {
+            inner.Clear();
+            owner.OnQueueMutated();
+        }
+
+        public TrackId PeekNext() => inner.PeekNext();
+
+        public bool MoveNext(bool userInitiated) => inner.MoveNext(userInitiated);
+
+        public bool MovePrevious() => inner.MovePrevious();
+
+        public bool JumpTo(int index) => inner.JumpTo(index);
+
+        public bool JumpToTrack(TrackId id) => inner.JumpToTrack(id);
+
+        public int CopyTo(Span<TrackId> destination, int offset) => inner.CopyTo(destination, offset);
+    }
 }

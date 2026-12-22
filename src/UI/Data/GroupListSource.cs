@@ -85,6 +85,12 @@ public sealed class GroupListSource : IVirtualListDataSource<Control>
         string time = minutes >= 60
             ? string.Create(CultureInfo.InvariantCulture, $"{minutes / 60} h {minutes % 60} min")
             : string.Create(CultureInfo.InvariantCulture, $"{minutes} min");
+        if (g.Kind == LibraryGroupKind.Folder)
+        {
+            // Para carpetas, «Artist» es la ruta que la contiene: distingue dos carpetas con el mismo nombre.
+            return g.Artist.Length > 0 ? string.Concat(songs, " · ", g.Artist) : songs;
+        }
+
         return g.Kind == LibraryGroupKind.Album && g.Artist.Length > 0
             ? string.Concat(g.Artist, " · ", songs)
             : string.Concat(songs, " · ", time);
@@ -212,7 +218,7 @@ public sealed partial class GroupCell : ThemedControl, IVirtualRow
             {
                 float cy = Size.Y * 0.5f;
                 DrawCircle(new Vector2(40, cy), 24, UiPalette.SurfaceVariant, true, -1f, true);
-                IconPainter.Draw(this, _kind == LibraryGroupKind.Artist ? IconKind.Artist : IconKind.Genre, new Rect2(28, cy - 12, 24, 24), UiPalette.Muted);
+                IconPainter.Draw(this, _kind switch { LibraryGroupKind.Artist => IconKind.Artist, LibraryGroupKind.Folder => IconKind.Folder, _ => IconKind.Genre }, new Rect2(28, cy - 12, 24, 24), UiPalette.Muted);
             }
 
             float y = Size.Y * 0.5f;

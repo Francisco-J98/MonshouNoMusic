@@ -15,6 +15,7 @@ public static class AndroidPluginContract
         public const string GetApiLevel = "getApiLevel";
         public const string GetDisplayDensity = "getDisplayDensity";
         public const string OpenAppSettings = "openAppSettings";
+        public const string MoveTaskToBack = "moveTaskToBack";
         public const string StartPlaybackService = "startPlaybackService";
         public const string StopPlaybackService = "stopPlaybackService";
         public const string UpdateMetadata = "updateMetadata";
@@ -40,6 +41,8 @@ public static class AndroidPluginContract
         public const string MoveMedia = "moveMedia";
         public const string ScanFiles = "scanFiles";
         public const string OverwriteMedia = "overwriteMedia";
+        public const string ProvideChildren = "provideChildren";
+        public const string NotifyCatalogChanged = "notifyCatalogChanged";
     }
 
     /// <summary>Códigos devueltos por las operaciones MediaStore del plugin.</summary>
@@ -54,6 +57,20 @@ public static class AndroidPluginContract
         public const int DestinationExists = 5;
     }
 
+    /// <summary>Tipo de petición de reproducción externa (Codes.PLAY_REQUEST_* en Kotlin).</summary>
+    public static class PlayRequestKind
+    {
+        public const int MediaId = 0;
+        public const int Search = 1;
+    }
+
+    /// <summary>Bits de cada elemento del catálogo (Codes.ITEM_* en Kotlin).</summary>
+    public static class BrowseFlags
+    {
+        public const int Browsable = 1;
+        public const int Playable = 2;
+    }
+
     public static class Signals
     {
         public const string MediaCommand = "media_command";
@@ -61,5 +78,11 @@ public static class AndroidPluginContract
         public const string PermissionResult = "permission_result";
         public const string ConsentResult = "consent_result";
         public const string ServiceStateChanged = "service_state_changed";
+
+        /// <summary>Android Auto pide los elementos de un nodo del catálogo: (requestId, parentId).</summary>
+        public const string BrowseRequest = "browse_request";
+
+        /// <summary>Android Auto o el asistente piden reproducir: (<see cref="PlayRequestKind"/>, valor).</summary>
+        public const string PlayRequest = "play_request";
     }
 }

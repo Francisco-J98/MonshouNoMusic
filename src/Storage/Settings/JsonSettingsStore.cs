@@ -156,6 +156,9 @@ public sealed class JsonSettingsStore : ISettingsStore, IDisposable
         w.WriteEndArray();
         w.WriteNumber("visualizerTargetFps", a.VisualizerTargetFps);
         w.WriteNumber("streamingBufferSeconds", a.StreamingBufferSeconds);
+        w.WriteNumber("playbackSpeed", a.PlaybackSpeed);
+        w.WriteBoolean("preservePitch", a.PreservePitch);
+        w.WriteBoolean("resumeLongTracks", a.ResumeLongTracks);
         w.WriteEndObject();
         w.WriteEndObject();
         w.Flush();
@@ -209,6 +212,9 @@ public sealed class JsonSettingsStore : ISettingsStore, IDisposable
                     Equalizer = preset,
                     VisualizerTargetFps = fps >= 90 ? 120 : 60,
                     StreamingBufferSeconds = Clamp(GetFloat(a, "streamingBufferSeconds", audioDefaults.StreamingBufferSeconds), 0.5f, 10f),
+                    PlaybackSpeed = AudioSettings.ClampSpeed(GetFloat(a, "playbackSpeed", 1f)),
+                    PreservePitch = GetBool(a, "preservePitch", audioDefaults.PreservePitch),
+                    ResumeLongTracks = GetBool(a, "resumeLongTracks", audioDefaults.ResumeLongTracks),
                 };
             }
 

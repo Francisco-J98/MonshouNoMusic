@@ -1,6 +1,6 @@
 # FASE 5 — QA, seguridad y builds de producción
 
-**Monshou No Music 1.0.7** · Godot 4.8 .NET (4.8.stable.mono.official.6b1d9928d) · C# 14 / .NET 10 · renderer `gl_compatibility`
+**Monshou No Music 1.1.0** · Godot 4.8 .NET (4.8.stable.mono.official.6b1d9928d) · C# 14 / .NET 10 · renderer `gl_compatibility`
 
 Esta fase cierra el proyecto. Incluye una suite de pruebas sobre el código de producción real y
 fuzzing de todos los parsers de datos externos. También incluye una auditoría de seguridad,
@@ -14,7 +14,7 @@ verificados exportando de verdad las cinco plataformas, y CI. El manual de refer
 
 | Verificación | Resultado |
 |---|---|
-| Pruebas xUnit (unitarias, integración, fuzzing, seguridad) | **223/223** (1.0.7; 222 en la 1.0.6, 221 en la 1.0.5, 220 en la 1.0.2, 216 en la 1.0.0) en Release (~7 s). Más de 30 ejecuciones completas, 10 de ellas con 2 núcleos saturados por otra carga, y 3 tras extraer el ZIP limpio. Una ejecución anterior falló una vez sin poder reproducirse; después se endurecieron las pruebas sensibles al tiempo (§3) |
+| Pruebas xUnit (unitarias, integración, fuzzing, seguridad) | **244/244** (1.1.0; 230 en la 1.0.9 y la 1.0.8, 223 en la 1.0.7, 222 en la 1.0.6, 221 en la 1.0.5, 220 en la 1.0.2, 216 en la 1.0.0) en Release (~7 s). Más de 30 ejecuciones completas, 10 de ellas con 2 núcleos saturados por otra carga, y 3 tras extraer el ZIP limpio. Una ejecución anterior falló una vez sin poder reproducirse; después se endurecieron las pruebas sensibles al tiempo (§3) |
 | Benchmarks Zero-GC (23 hot-paths) | **0 B/op en los 23**, 0 recolecciones gen0; `OK: 0 violaciones Zero-GC` |
 | `UiSmokeTest` en el motor (con ventana y `--headless`) | **32/32**: los 24 de la Fase 4 más 8 nuevos de entrada táctil sintética |
 | `UiClickTest` en el motor (1.0.1–1.0.4): la app real manejada con clics y con el dedo | **80/80** (1.0.4 añade 7 de vertical a 360 dp; 1.0.5, 8 de álbumes; 1.0.6, 20 de toques, altura de páginas, modo coche y playlist inteligente; 1.0.7, 5 de biblioteca vacía y ráfaga de «Siguiente»). Con el código 1.0.0 falla en 8 comprobaciones (§4.1). Sin los arreglos táctiles de la 1.0.2 falla en 2 (§4.2) |
@@ -424,6 +424,182 @@ de biblioteca vacía (texto y botón «Ir a Ajustes») se salía por la derecha 
 - **Sigue sin verificarse en un dispositivo real.**
 
 ---
+
+### 4.8 Revisión 1.0.8: fallos silenciosos, consumo en reposo, carátulas y pulido visual
+
+Revisión completa del código (audio, almacenamiento, metadatos, plataforma e interfaz) buscando fallos que
+no dan error visible, cierres y cuellos de botella. Nada de lo que sigue cambia el formato de la base de
+datos ni de los ajustes: la 1.0.8 se instala encima de la 1.0.7.
+
+**Reproducción y cola**
+
+| Fallo | Causa | Arreglo |
+|---|---|---|
+| Sonaba una canción y la interfaz señalaba otra | La siguiente pista se enlaza al motor hasta 30 s antes de acabar la actual. Si en ese intervalo se cambiaba la cola (aleatorio, repetición, mover, quitar, «reproducir a continuación»), el motor seguía con la pista antigua y la cola avanzaba a otra | `PlaybackController.Queue` es ahora una vista que avisa de cada cambio; si la siguiente ya no coincide con la enlazada, se vuelve a preparar. Al empezar una pista enlazada, la cola se coloca sobre la que suena de verdad (`IPlaybackQueue.JumpToTrack`) |
+| La reproducción se paraba sola al acabar una canción | Si la siguiente pista no terminaba de cargar a tiempo (SD lenta, salto cerca del final) o su fichero fallaba, el motor avisaba de «cola terminada» aunque quedaran canciones | `OnQueueEnded` comprueba la cola: si queda siguiente, continúa con ella |
+| Reproducir no hacía nada | La pista actual de la cola (o de la sesión guardada) ya no estaba en la biblioteca | Se salta a la siguiente |
+| Al quitar de la cola la pista que sonaba, luego se saltaba una canción | La cola pasaba a apuntar a la siguiente mientras seguía sonando la quitada | Se pasa a la siguiente en el momento (o se para si la cola queda vacía) |
+| Un favorito recién marcado se desmarcaba solo; el contador de reproducciones retrocedía | Las estadísticas se guardaban enteras a partir de una copia antigua de la pista (la del motor o la de la lista) | `RecordPlayAsync` (suma 1 en SQL) y `SetFavoriteAsync` (solo ese campo). El favorito se conmuta leyendo antes el estado real |
+
+**Consumo y rendimiento**
+
+- El hilo de audio despertaba 100 veces por segundo aunque no sonara nada, y el de decodificación 66. En
+  pausa o parado ahora duermen (250 ms y 1 s) y cualquier orden los despierta al instante.
+- Carátulas: la cola de carga era FIFO y sin límite. Tras un desplazamiento largo por una biblioteca grande,
+  las carátulas visibles esperaban detrás de miles de filas que ya no estaban en pantalla. Ahora es una pila
+  acotada (160): se atiende primero lo último pedido y se descarta lo más antiguo.
+- La caché de miniaturas en disco no tenía tope (una miniatura por pista y tamaño: cientos de MB con
+  bibliotecas grandes). Al arrancar se recorta al cuádruple del presupuesto de memoria (192 MB en móvil,
+  512 MB en escritorio) borrando las más antiguas.
+- Inercia de las listas: la velocidad al soltar se medía con el tiempo acumulado por frame, así que todos
+  los eventos táctiles de un mismo frame (pantallas de 120 Hz) compartían marca de tiempo y la inercia salía
+  irregular. Se usa el reloj real. Las listas ocultas ya no hacen layout ni binding.
+
+**Cierres y bloqueos**
+
+- Al salir, si el hilo de audio o el de decodificación no terminaban en 1 s (lectura colgada), se liberaba
+  su evento de espera y el hilo lanzaba `ObjectDisposedException` fuera de todo `try`: el proceso acababa con
+  error. Ya no se libera en ese caso. Lo mismo con el semáforo de escritura de SQLite.
+- Escáner: un fichero que hiciera lanzar una excepción no prevista al lector de metadatos mataba a ese
+  lector; con todos caídos, el escaneo no terminaba nunca. Ahora cuenta como error del fichero. Cualquier
+  otra excepción deja el escaneo en «Failed» en vez de «Escaneando…» para siempre.
+- Carátulas: una excepción no prevista terminaba el hilo de carga y dejaban de aparecer hasta reiniciar.
+- Listas: una página que fallaba al cargarse quedaba en blanco para siempre; ahora se reintenta.
+- Arranque: una excepción no prevista al componer los servicios dejaba la interfaz esperando sin mensaje.
+- Sesión: salir (o pasar a segundo plano) antes de que terminara el arranque guardaba una cola vacía encima
+  de la sesión anterior.
+
+**Android**
+
+- Atrás con música sonando deja la app en segundo plano (método nuevo `moveTaskToBack` del plugin) en vez
+  de pedir confirmación para cerrar y cortar la música. Sin música, sigue la doble pulsación para salir.
+- La sesión se guarda en cada cambio de pista también con la app en segundo plano (antes solo con el bucle
+  principal activo): si el sistema cerraba la app, al volver aparecía la canción de horas antes.
+- Con la app cerrada, pulsar un botón de los auriculares arrancaba el servicio sin motor y dejaba una
+  notificación vacía fija. El servicio se detiene si no hay app.
+- La carátula de la notificación ya no parpadea al cambiar de pista dentro del mismo álbum.
+
+**Interfaz (móvil y escritorio)**
+
+- Carátulas con esquinas redondeadas y borde suavizado en toda la app (shader
+  `assets/shaders/rounded_rect.gdshader`); antes solo el marcador era redondo.
+- Reproductor: resplandor de fondo con el color de acento (sigue a la carátula si la opción está activa).
+- Escritorio: la fila bajo el ratón se resalta. Selección, pista en curso y navegación usan píldoras
+  redondeadas (`RoundedPainter`, sin asignaciones).
+- Las carátulas que tardan en decodificarse (SD lenta) ya no se quedan con el marcador: la vista espera
+  15 s en vez de 4.
+
+**Verificación**
+
+- 230/230 pruebas (7 nuevas: re-enlace de la siguiente pista, cola que sigue a lo que suena, continuar tras
+  «cola terminada», pista ausente, favorito frente a contador, aviso en segundo plano, `JumpToTrack`).
+- `UiSmokeTest` ALL PASS (Zero-GC 0 B), `UiClickTest` ALL PASS, `AudioSmokeTest` OK, `MetadataSmokeTest` OK,
+  benchmarks `OK: 0 violaciones Zero-GC`. Compilación `Debug` y `ExportRelease` con 0 avisos.
+- APK exportado: `versionCode 9`, `versionName 1.0.8`, firmado con `build-keys/debug.keystore` (el mismo de
+  la 1.0.7).
+- **Sigue sin verificarse en un dispositivo real.** Los cambios de Android (Atrás, guardado en segundo
+  plano, servicio sin app, carátula de la notificación) están comprobados por compilación y lectura, no en
+  un teléfono.
+
+---
+
+### 4.9 Corrección 1.0.9: editor de playlist inteligente y diálogo de importar .m3u8 cortados en vertical
+
+En un teléfono en vertical, dos pantallas se veían «partidas»: solo aparecía la mitad izquierda y el resto
+quedaba fuera de la pantalla. Se reprodujeron en escritorio con la ventana a 360×780 y 412×892 y el diálogo
+integrado forzado (`FilePicker.ForceBuiltIn`), que es el que usa Android.
+
+| Pantalla | Causa | Arreglo |
+|---|---|---|
+| Editor de playlist inteligente (`SmartPlaylistEditorView`) | Cada `OptionButton` medía lo que su opción más larga («Última reproducción», «en los últimos (días)»). Dos en una fila, más la fila «Ordenar por» con texto y dos desplegables, pedían más de 500 dp de ancho; el `ScrollContainer` dejaba crecer el contenido hacia la derecha y todo (párrafo, nombre, tarjetas de regla, botones) se salía de la pantalla | Los desplegables ya no se ajustan a la opción más larga (`FitToLongestItem = false`, recorte con puntos suspensivos) y reparten el ancho. Campo/operador y orden/dirección van en un `HFlowContainer`: en una fila si caben, uno debajo del otro en vertical. «Ordenar por» pasa a ser una etiqueta encima. El scroll horizontal queda desactivado, así que el contenido siempre se ajusta al ancho |
+| Importar .m3u8 y elegir carpeta (`FilePicker`, `FileDialog` integrado) | El diálogo completo de Godot 4.8 (favoritos, recientes, selector de vista, orden, filtro) necesita más de 600 dp de ancho; en una ventana de 344 dp quedaba cortado por la derecha y el título flotaba sin fondo sobre la página de detrás | En móvil se desactivan favoritos, recientes, cambio de vista, orden, ocultos y filtro, y se usa la vista de lista: el diálogo pasa a necesitar 318 dp. El marco se extiende por detrás del título. Los rótulos internos, que salían en inglés porque las plantillas de exportación no traen las traducciones del editor, se registran en español |
+
+El mismo `FilePicker` abre el selector de carpetas de Ajustes, «Mover a…» y «Elegir imagen», que quedan
+arreglados a la vez. En escritorio no cambia nada: se sigue usando el diálogo nativo del sistema.
+
+Comprobaciones nuevas en `UiClickTest` (ventana vertical de 360 dp): el editor de playlist inteligente cabe a
+lo ancho (contenido mínimo 266 de 360) y el diálogo de importar cabe a lo ancho (necesita 318, mide 344).
+
+- APK exportado: `versionCode 10`, `versionName 1.0.9`, firmado con `build-keys/debug.keystore` (el mismo de
+  las versiones anteriores): se instala encima de la 1.0.8 sin perder la biblioteca ni los ajustes.
+- No se ha probado en un teléfono físico ni en emulador: la verificación es la de escritorio descrita arriba.
+
+### 4.10 Versión 1.1.0: temporizador, carpetas, Android Auto, estadísticas y velocidad
+
+Cinco funciones nuevas. La base de datos pasa al esquema v2 (solo añade dos tablas): una biblioteca de la
+1.0.x se actualiza sola al abrirla, sin perder nada.
+
+| Función | Qué hace | Dónde está |
+|---|---|---|
+| **Temporizador de apagado** | Pausa la música a los 5, 15, 30, 45, 60, 90 o 120 minutos, bajando el volumen los últimos 6 s, o deja terminar la canción que suena y no empieza la siguiente. El botón del reproductor muestra la cuenta atrás | `PlaybackController` (`StartSleepTimer`, `SleepAtEndOfTrack`, `CancelSleepTimer`), `PlaybackExtras`, botón en `NowPlayingView` y en Ajustes |
+| **Navegar por carpetas** | Pestaña «Carpetas» en la Biblioteca: cada carpeta del almacenamiento que contiene canciones, con su ruta y su número de canciones. Al entrar se ven las canciones ordenadas por nombre de archivo. Funciona con la búsqueda | `LibraryGroupKind.Folder`, `TrackQuery.DirectoryFilter`, `LibrarySchema.DirectoryExpr`, `LibraryView` |
+| **Android Auto** | La app aparece en la pantalla del coche con siete secciones: todo en aleatorio, cola actual, playlists, álbumes, artistas, favoritas y añadidas recientemente. Al elegir una canción se reproduce su lista completa desde ahí. Admite órdenes de voz («reproduce …») | Plugin: `PlaybackService` como `MediaBrowserServiceCompat`. App: `MediaBrowseCatalog`, `AndroidAutoBridge` |
+| **Estadísticas de escucha** | Reproducciones, tiempo escuchado y canciones distintas, y los 10 primeros en canciones, artistas y álbumes, por periodo: 7 días, 30 días, 12 meses o todo. Tocar una canción la reproduce; tocar un artista o un álbum abre sus canciones | Tabla `play_history`, `ILibraryRepository.GetListeningStatsAsync`, `StatsView` (Ajustes → Reproducción) |
+| **Velocidad de reproducción** | 0,5× a 2× en siete pasos, con la opción de mantener el tono. Las pistas de 10 minutos o más (audiolibros, sesiones) recuerdan por dónde iban y se retoman ahí | `AudioSettings.PlaybackSpeed` / `PreservePitch` / `ResumeLongTracks`, `AudioOutputGraph.ApplySpeed`, `AudioEngine`, tabla `track_resume` |
+
+**Decisiones de diseño**
+
+- El temporizador usa `System.Threading.Timer` y no el bucle de Godot, que en Android se detiene con la app
+  en segundo plano: es justo cuando se usa (pantalla apagada, de noche).
+- «Al terminar esta canción» retira la pista que el motor ya tenía enlazada para el gapless y, al acabar, deja
+  la cola apuntando a la siguiente sin reproducirla: al pulsar Reproducir se continúa por donde tocaba.
+- La velocidad se aplica con `AudioStreamPlayer.PitchScale` en todos los reproductores (el polifónico de
+  MP3/Ogg/WAV y los generadores de FLAC, uno por frecuencia de muestreo). «Mantener el tono» activa un `AudioEffectPitchShift` al final
+  del bus con el factor inverso; a velocidad normal el efecto queda desactivado y no consume nada.
+- Las estadísticas por periodo necesitan un historial que la 1.0.x no guardaba (solo un contador y la última
+  fecha por canción). La migración lo siembra con la última reproducción conocida de cada canción y a partir
+  de ahí se registra cada reproducción. «Todo» sigue usando los contadores, así que no pierde lo anterior.
+- El tiempo de escucha es aproximado: cada reproducción cuenta la duración completa de la pista.
+- La carpeta de una pista se calcula en SQL (`rtrim(ruta, ruta-sin-barras)`), sin columna nueva ni reescaneo.
+  Las rutas de Windows se normalizan a «/».
+- El catálogo de Android Auto limita cada lista a 500 canciones y 1 000 grupos: una pantalla de coche no está
+  pensada para recorrer miles de filas y Android limita el tamaño de cada respuesta.
+
+**Fallos encontrados por las pruebas durante el desarrollo**
+
+| Fallo | Arreglo |
+|---|---|
+| FLAC a 2× sonaba a saltos y avanzaba a 1,0–1,4×: el generador consumía el doble de frames por segundo y el margen que se le adelantaba (0,1 s de audio) se agotaba entre dos vueltas del hilo de bombeo. Lo detectó `UiClickTest` al medir el avance real | El margen se mide ahora en tiempo real (`ManagedTargetLeadSeconds × velocidad`). Medido después: 0 cortes y 1,83–2,0× |
+| El texto del botón de velocidad asignaba 72 bytes por frame (una expresión de colección devuelta como `ReadOnlySpan<float>` creaba un array en cada consulta). Lo detectó la comprobación Zero-GC de `UiSmokeTest` | La tabla de velocidades es un array estático. Medido después: 0 B en 600 frames |
+
+**Verificación**
+
+- 244/244 pruebas xUnit (14 nuevas): temporizador con tiempo y cancelado durante el fundido, fin de canción y
+  su cancelación, velocidad comunicada a la sesión multimedia, pistas largas que se retoman y se olvidan al
+  terminar, carpetas (rutas de Android, de Windows, con tildes, raíz, mayúsculas, intento de inyección SQL),
+  estadísticas por periodo, actualización de una base v1 con siembra del historial, ajustes nuevos con valor
+  manipulado, y el catálogo de Android Auto (secciones, álbum, artista, playlist, cola, búsqueda por voz, ids
+  manipulados, nombres con caracteres especiales).
+- `UiClickTest` (dentro del motor, ventana vertical de 360 dp), con comprobaciones nuevas: La pestaña Carpetas
+  y la pantalla de estadísticas caben a lo ancho; el temporizador se activa y se desactiva desde el diálogo y
+  pausa la música al cumplirse; la posición avanza a 1,00×, 2,01× y 0,50× en MP3 y a 0,96×, 1,83× y 0,46× en
+  FLAC; una pista nativa de 6,0 s a 2× suena en 3,1 s.
+- `UiSmokeTest`, `AudioSmokeTest` (13 pistas) y `MetadataSmokeTest`: sin fallos. Benchmarks: 0 violaciones
+  Zero-GC.
+- `dotnet build` en Debug y ExportRelease con `-warnaserror`: 0 avisos. El plugin compila con Gradle.
+
+**Sin verificar**
+
+- **Android Auto no se ha probado**: ni en un coche ni en el simulador (Desktop Head Unit), que no se puede
+  ejecutar en el entorno de compilación. Está comprobado que el plugin compila, que el manifiesto del APK
+  declara el servicio y la app de coche, y la lógica del catálogo con pruebas unitarias. La conexión real con
+  Android Auto queda para la prueba en dispositivo (ver `MANUAL_TECNICO.md` §11).
+- Nada de la 1.1.0 se ha ejecutado en un teléfono físico. En particular, la calidad de «Mantener el tono»
+  (el efecto de Godot introduce algo de eco metálico en música; en voz se nota menos) hay que juzgarla de oído.
+
+**Límites conocidos de la 1.1.0**
+
+- Android Auto necesita la app abierta en el teléfono (el audio lo produce Godot). No muestra carátulas en
+  las listas del coche; sí la de la canción que suena.
+- Un APK instalado a mano solo aparece en Android Auto con «Fuentes desconocidas» activado en sus ajustes de
+  desarrollador.
+- Una versión anterior de la app no abre una biblioteca ya actualizada a v2: no se puede volver a la 1.0.9
+  sin borrar los datos de la app.
+- Al enlazar sin pausas con una pista larga, esta empieza desde el principio; la posición guardada solo se
+  usa cuando la eliges tú.
+
+- APK exportado: `versionCode 11`, `versionName 1.1.0`, firmado con `build-keys/debug.keystore` (el mismo de
+  las versiones anteriores): se instala encima de la 1.0.9 sin perder la biblioteca ni los ajustes.
 
 ## 5. Fuzzing
 

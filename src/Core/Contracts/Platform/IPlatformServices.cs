@@ -27,4 +27,10 @@ public interface IPlatformServices
 
     /// <summary>Abre los ajustes de la app en el sistema (para permisos denegados permanentemente).</summary>
     void OpenAppSettings();
+
+    /// <summary>
+    /// Android: envía la app a segundo plano sin cerrarla (la música sigue sonando), como hace el botón de
+    /// inicio. <c>false</c> si la plataforma no lo admite.
+    /// </summary>
+    bool MoveToBackground();
 }

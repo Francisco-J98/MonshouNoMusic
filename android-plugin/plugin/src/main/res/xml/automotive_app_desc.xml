@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android Auto: la app se declara como aplicación multimedia (se muestra en la pantalla del coche). -->
+<automotiveApp>
+    <uses name="media" />
+</automotiveApp>

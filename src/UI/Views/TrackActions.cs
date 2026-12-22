@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Threading.Tasks;
 using Godot;
 using MonshouNoMusic.Core.Contracts.Metadata;
+using MonshouNoMusic.Core.Contracts.Storage;
 using MonshouNoMusic.Core.Domain;
 using MonshouNoMusic.Core.Events;
 using MonshouNoMusic.Core.Results;
@@ -206,16 +207,25 @@ public static class TrackActions
             return;
         }
 
-        TrackStats stats = track.Stats with { IsFavorite = !track.Stats.IsFavorite };
-        Result r = await Task.Run(async () => await ui.Library.UpdateStatsAsync(track.Id, stats, default).ConfigureAwait(false)).ConfigureAwait(true);
-        if (r.IsSuccess)
+        // Se lee el estado real de la base de datos: la copia de la pista que tiene la vista puede ser antigua
+        // (dos toques seguidos, o reproducciones contadas después de cargarla) y antes se guardaba encima.
+        ILibraryRepository library = ui.Library;
+        TrackId id = track.Id;
+        (Result Result, bool Favorite) outcome = await Task.Run(async () =>
+        {
+            Track? fresh = await library.GetTrackAsync(id, default).ConfigureAwait(false);
+            bool target = !(fresh ?? track).Stats.IsFavorite;
+            Result written = await library.SetFavoriteAsync(id, target, default).ConfigureAwait(false);
+            return (written, target);
+        }).ConfigureAwait(true);
+        if (outcome.Result.IsSuccess)
         {
             ui.Events.LibraryChanged.Publish(new LibraryChangedEvent(track.Id, LibraryChangeKind.Updated));
-            ui.Toast(stats.IsFavorite ? "Añadida a favoritos" : "Quitada de favoritos");
+            ui.Toast(outcome.Favorite ? "Añadida a favoritos" : "Quitada de favoritos");
         }
         else
         {
-            ui.Toast(UserMessages.For(r.Error));
+            ui.Toast(UserMessages.For(outcome.Result.Error));
         }
     }
 

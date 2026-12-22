@@ -1,6 +1,6 @@
 # Monshou No Music — Manual técnico
 
-**Versión 1.0.7** · Godot 4.8 .NET · C# 14 / .NET 10 LTS · renderer Compatibility (`gl_compatibility`)
+**Versión 1.1.0** · Godot 4.8 .NET · C# 14 / .NET 10 LTS · renderer Compatibility (`gl_compatibility`)
 · Windows, Linux, macOS y Android 7+ (API 24–36)
 
 Este manual es la referencia única para compilar, probar, exportar, mantener y ampliar el
@@ -143,7 +143,7 @@ Todo vive en `OS.GetUserDataDir()`:
 
 | Fichero | Contenido | Robustez |
 |---|---|---|
-| `library.db` (+ `-wal`, `-shm`) | Biblioteca, carpetas, playlists, estadísticas | WAL, transacciones por lote, migraciones versionadas |
+| `library.db` (+ `-wal`, `-shm`) | Biblioteca, carpetas, playlists, estadísticas, historial de reproducciones y posición de pistas largas (esquema v2, 1.1.0) | WAL, transacciones por lote, migraciones versionadas. Una base de la 1.0.x se actualiza sola al abrirla; una versión anterior de la app no abre una base v2 |
 | `settings.json` | Ajustes | Escritura atómica; si está corrupto (también con UTF-8 inválido) se aparta a `.corrupt` y se usan valores por defecto; valores acotados; máximo 1 MB |
 | `session.bin` | Cola, índice, posición, repetición y aleatorio | Binario con versión; si está truncado o es de otra versión se ignora |
 | `logs/` | Logs rotados | Tamaño máximo por fichero y número de ficheros acotados |
@@ -229,6 +229,18 @@ compila con **0 avisos**; mantenlo así, porque CI usa `-warnaserror`.
   usa `MediaStore.createWriteRequest/createDeleteRequest`, con el consentimiento del sistema.
 - **Exportación:** Gradle obligatorio. ABIs arm64-v8a y x86_64; el runtime .NET de Android no
   tiene 32 bits.
+- **Android Auto (1.1.0):** `PlaybackService` es además un `MediaBrowserServiceCompat` exportado. El
+  catálogo (cola, playlists, álbumes, artistas, favoritas, recientes, «todo en aleatorio») lo sirve
+  `MediaBrowseCatalog` (C#, sin dependencias de Android) a través de `AndroidAutoBridge`: el plugin emite
+  `browse_request` / `play_request` y la app responde con `provideChildren`.
+  - Solo se aceptan como navegadores la propia app, el sistema, las apps preinstaladas y una lista corta
+    (Android Auto, asistente de Google, Wear OS): `PlaybackService.isTrustedBrowser`.
+  - El audio lo produce Godot, así que **la app tiene que estar abierta en el teléfono** (puede estar en
+    segundo plano). Si Android Auto se conecta con la app cerrada, muestra «Abre Monshou No Music en el
+    teléfono para empezar».
+  - Un APK instalado a mano no aparece en Android Auto hasta activar *Ajustes de Android Auto → versión
+    (pulsar 10 veces) → Ajustes de desarrollador → Fuentes desconocidas*. Publicada en Google Play no hace
+    falta, pero Google revisa las apps de coche antes de aprobarlas.
 
 ### 6.2 Escritorio
 
@@ -325,6 +337,9 @@ Lo automatizado está en §7. Antes de publicar, en dispositivos reales:
 - [ ] Linux (GNOME/KDE): MPRIS en el panel del sistema.
 - [ ] Gapless (álbum en directo FLAC) y crossfade de 6 s entre MP3 y FLAC.
 - [ ] Batería: 1 h de reproducción con la pantalla apagada. Comparar con el reproductor del sistema.
+- [ ] Temporizador de apagado (1.1.0) de 5 min con la pantalla apagada: baja el volumen y pausa. «Al terminar esta canción» no empieza la siguiente.
+- [ ] Velocidad 0,5× / 1,5× / 2× con MP3 y FLAC, con y sin «Mantener el tono»: sin cortes, y la barra de la notificación avanza al mismo ritmo que la de la app.
+- [ ] Android Auto (coche real o Desktop Head Unit), con «Fuentes desconocidas» activado y la app abierta en el teléfono: aparecen las secciones, se puede reproducir un álbum y una playlist, los botones del volante funcionan y «reproduce … en Monshou No Music» por voz encuentra la canción.
 
 > **Regla de arranque (1.0.1).** Ningún nodo de la escena principal debe resolver servicios del
 > `ServiceRegistry` en `_EnterTree`: el autoload `AppBootstrap` los registra en su `_Ready`, que se

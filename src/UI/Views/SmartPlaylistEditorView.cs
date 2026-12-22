@@ -87,6 +87,7 @@ public sealed partial class SmartPlaylistEditorView : PageView
         _match.AddItem("Cumplir todas las reglas");
         _match.AddItem("Cumplir cualquier regla");
         _match.CustomMinimumSize = new Vector2(0, 48);
+        Compact(_match);
         content.AddChild(_match);
         content.AddChild(UiFactory.Label("Reglas", ThemeNames.TitleLabel));
         content.AddChild(_rules);
@@ -101,7 +102,13 @@ public sealed partial class SmartPlaylistEditorView : PageView
         _direction.AddItem("Descendente");
         _sort.CustomMinimumSize = new Vector2(0, 48);
         _direction.CustomMinimumSize = new Vector2(0, 48);
-        content.AddChild(UiFactory.SettingRow("Ordenar por", null, UiFactory.HBox(8, _sort, _direction)));
+        _sort.CustomMinimumSize = new Vector2(200, 48);
+        _direction.CustomMinimumSize = new Vector2(150, 48);
+        Compact(_sort);
+        Compact(_direction);
+
+        // Etiqueta encima y los dos desplegables a lo ancho: en una fila con el texto no cabían en vertical.
+        content.AddChild(UiFactory.VBox(6, UiFactory.Paragraph("Ordenar por"), Flow(_sort, _direction)));
         content.AddChild(UiFactory.SettingRow("Límite de canciones", "0 = sin límite", _limit));
         content.AddChild(UiFactory.HBox(8, UiFactory.Spacer(),
             UiFactory.Button("Cancelar", () => Ui?.Navigation?.Back(), ThemeNames.FlatButton),
@@ -109,6 +116,9 @@ public sealed partial class SmartPlaylistEditorView : PageView
 
         ScrollContainer scroll = UiFactory.Scroll(UiFactory.Margin(content, 16));
         scroll.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
+
+        // Solo desplazamiento vertical: el contenido se ajusta al ancho de la pantalla en vez de salirse.
+        scroll.HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled;
         AddChild(scroll);
 
         if (_existing?.SmartDefinition is { } def)
@@ -150,13 +160,15 @@ public sealed partial class SmartPlaylistEditorView : PageView
 
     private void AddRule(SmartPlaylistRule? rule)
     {
-        var field = new OptionButton { CustomMinimumSize = new Vector2(0, 48), SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        var field = new OptionButton { CustomMinimumSize = new Vector2(0, 48) };
+        Compact(field);
         foreach ((string label, _) in Fields)
         {
             field.AddItem(label);
         }
 
-        var op = new OptionButton { CustomMinimumSize = new Vector2(0, 48), SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        var op = new OptionButton { CustomMinimumSize = new Vector2(0, 48) };
+        Compact(op);
         foreach ((string label, _) in Operators)
         {
             op.AddItem(label);
@@ -170,13 +182,39 @@ public sealed partial class SmartPlaylistEditorView : PageView
             value.Text = rule.Value;
         }
 
-        HBoxContainer top = UiFactory.HBox(8, field, op);
+        field.CustomMinimumSize = new Vector2(150, 48);
+        op.CustomMinimumSize = new Vector2(210, 48);
+        HFlowContainer top = Flow(field, op);
         HBoxContainer bottom = UiFactory.HBox(8, value);
         PanelContainer card = UiFactory.Panel(UiFactory.VBox(6, top, bottom), ThemeNames.CardPanel);
         IconButton remove = UiFactory.Icon(IconKind.Close, "Quitar regla", () => RemoveRule(card));
         bottom.AddChild(remove);
         _rules.AddChild(card); // (antes se añadía también a un contenedor huérfano y la tarjeta no aparecía)
         _ruleRows.Add((field, op, value, card));
+    }
+
+    /// <summary>
+    /// Un desplegable mide por defecto lo que su opción más larga («Última reproducción», «en los últimos
+    /// (días)»): dos en una fila pasaban de 500 dp y en un teléfono en vertical la página quedaba cortada por
+    /// la derecha. Ahora reparten el ancho disponible y recortan el texto con puntos suspensivos.
+    /// </summary>
+    private static void Compact(OptionButton button)
+    {
+        button.FitToLongestItem = false;
+        button.ClipText = true;
+        button.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
+        button.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+    }
+
+    /// <summary>Dos controles en una fila si caben; si no (teléfono en vertical), uno debajo del otro.</summary>
+    private static HFlowContainer Flow(Control first, Control second)
+    {
+        var flow = new HFlowContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        flow.AddThemeConstantOverride("h_separation", 8);
+        flow.AddThemeConstantOverride("v_separation", 8);
+        flow.AddChild(first);
+        flow.AddChild(second);
+        return flow;
     }
 
     private void RemoveRule(Control card)

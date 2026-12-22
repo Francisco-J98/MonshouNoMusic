@@ -171,12 +171,12 @@ public sealed partial class TrackRow : ThemedControl, IVirtualRow
         if (IsSelected || _playing)
         {
             Color c = _playing ? UiPalette.Accent with { A = 0.14f } : UiPalette.OnBackground with { A = 0.06f };
-            DrawRect(new Rect2(Vector2.Zero, Size), c);
+            RoundedPainter.Fill(this, new Rect2(6, 2, Size.X - 12, Size.Y - 4), c, 12f);
         }
 
         if (_playing && !_showNumber)
         {
-            DrawRect(new Rect2(0, 10, 3, Size.Y - 20), UiPalette.Accent);
+            RoundedPainter.Fill(this, new Rect2(6, 14, 3, Size.Y - 28), UiPalette.Accent, 2f);
         }
     }
 

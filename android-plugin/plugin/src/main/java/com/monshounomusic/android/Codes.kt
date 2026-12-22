@@ -48,6 +48,14 @@ object Codes {
     const val OP_NOT_FOUND = 4
     const val OP_DESTINATION_EXISTS = 5
 
+    // Peticiones de reproducción desde el navegador multimedia (Android Auto, asistente)
+    const val PLAY_REQUEST_MEDIA_ID = 0
+    const val PLAY_REQUEST_SEARCH = 1
+
+    // Elementos del navegador multimedia (bits)
+    const val ITEM_BROWSABLE = 1
+    const val ITEM_PLAYABLE = 2
+
     /** Salto de avance/retroceso rápido (auriculares, relojes) en segundos. */
     const val SEEK_STEP_SECONDS = 10.0
 }

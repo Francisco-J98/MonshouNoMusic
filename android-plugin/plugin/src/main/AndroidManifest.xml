@@ -23,14 +23,26 @@
             android:name="org.godotengine.plugin.v2.${godotPluginName}"
             android:value="${godotPluginPackageName}.MonshouNoMusicPlugin" />
 
+        <!--
+            Android Auto y asistentes se conectan a este servicio como navegador multimedia: por eso está
+            exportado. PlaybackService.onGetRoot decide qué apps pueden conectarse.
+        -->
         <service
             android:name="com.monshounomusic.android.PlaybackService"
-            android:exported="false"
+            android:exported="true"
             android:foregroundServiceType="mediaPlayback">
             <intent-filter>
                 <action android:name="android.intent.action.MEDIA_BUTTON" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.media.browse.MediaBrowserService" />
+            </intent-filter>
         </service>
+
+        <!-- Android Auto: declara la app como multimedia. -->
+        <meta-data
+            android:name="com.google.android.gms.car.application"
+            android:resource="@xml/automotive_app_desc" />
 
         <!-- Botones multimedia (auriculares, Bluetooth AVRCP, notificación) cuando la sesión no está activa. -->
         <receiver

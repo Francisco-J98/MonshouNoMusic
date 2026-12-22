@@ -138,7 +138,10 @@ public sealed class FakeEngine : IAudioEngine
 
     public double Position { get; set; }
 
-    public PlaybackSnapshot Snapshot => PlaybackSnapshot.Idle with { State = State, PositionSeconds = Position };
+    public TrackId CurrentId { get; set; } = TrackId.None;
+    public double Duration { get; set; }
+    public double LastStart { get; private set; } = -1;
+    public PlaybackSnapshot Snapshot => PlaybackSnapshot.Idle with { State = State, PositionSeconds = Position, CurrentTrack = CurrentId, DurationSeconds = Duration };
 
     public float Volume { get; set; } = 1f;
 
@@ -158,6 +161,10 @@ public sealed class FakeEngine : IAudioEngine
         }
 
         State = PlaybackState.Playing;
+        CurrentId = track.Id;
+        Duration = track.Audio.Duration.TotalSeconds;
+        Position = startSeconds;
+        LastStart = startSeconds;
         Played.TrySetResult(track);
         return Result.Ok;
     }
@@ -351,5 +358,165 @@ public sealed class PlaybackControllerTests : IAsyncLifetime
         // Transición automática gapless: la cola avanza sin pedir otra reproducción.
         engine.Listener.OnTrackStarted((await _repo.GetTrackAsync(_ids[1], default))!, automaticTransition: true);
         Assert.Equal(_ids[1], queue.Current);
+    }
+
+    private static async Task WaitCall(FakeEngine engine, string call)
+    {
+        for (int i = 0; i < 750; i++)
+        {
+            lock (engine.Calls)
+            {
+                if (engine.Calls.Contains(call))
+                {
+                    return;
+                }
+            }
+
+            await Task.Delay(20);
+        }
+
+        Assert.Fail("El motor no recibió " + call);
+    }
+
+    /// <summary>1.0.8: cambiar la cola con la siguiente pista ya enlazada vuelve a enlazar la correcta.</summary>
+    [Fact]
+    public async Task QueueChange_RePreparesTheLinkedNextTrack()
+    {
+        var engine = new FakeEngine();
+        using var ctl = new PlaybackController(engine, new PlaybackQueue(), _repo, null, new AppEventHub());
+        ctl.PlayQueue(_ids, 0);
+        Track first = await WaitPlay(engine);
+        engine.Listener.OnTrackStarted(first, automaticTransition: false);
+
+        // Antes de que el motor pida la siguiente, cambiar la cola no prepara nada.
+        ctl.Queue.Move(4, 1);
+        ctl.Queue.Move(1, 4);
+        lock (engine.Calls)
+        {
+            Assert.DoesNotContain(engine.Calls, c => c.StartsWith("next:", StringComparison.Ordinal));
+        }
+
+        engine.Listener.OnNextTrackRequested(first);
+        await WaitCall(engine, "next:" + _ids[1].Value);
+
+        // «Reproducir a continuación» otra pista: la enlazada pasa a ser esa.
+        ctl.Queue.EnqueueNext([_ids[4]]);
+        await WaitCall(engine, "next:" + _ids[4].Value);
+
+        // Repetir una: la siguiente es la propia pista.
+        ctl.Queue.Repeat = RepeatMode.One;
+        await WaitCall(engine, "next:" + first.Id.Value);
+
+        // Sin cambios reales no se vuelve a preparar.
+        int before;
+        lock (engine.Calls)
+        {
+            before = engine.Calls.Count;
+        }
+
+        ctl.Queue.Repeat = RepeatMode.One;
+        await Task.Delay(150);
+        lock (engine.Calls)
+        {
+            Assert.Equal(before, engine.Calls.Count);
+        }
+    }
+
+    /// <summary>1.0.8: si la pista enlazada ya no es la siguiente de la cola, la cola sigue a lo que suena.</summary>
+    [Fact]
+    public async Task AutomaticTransition_FollowsTheTrackThatActuallyPlays()
+    {
+        var engine = new FakeEngine();
+        var queue = new PlaybackQueue();
+        using var ctl = new PlaybackController(engine, queue, _repo, null, new AppEventHub());
+        ctl.PlayQueue(_ids, 0);
+        await WaitPlay(engine);
+        Track third = (await _repo.GetTrackAsync(_ids[3], default))!;
+        engine.Listener.OnTrackStarted(third, automaticTransition: true);
+        Assert.Equal(_ids[3], queue.Current);
+        Assert.Equal(3, queue.CurrentIndex);
+    }
+
+    /// <summary>1.0.8: el motor se quedó sin siguiente pero la cola aún tiene: se continúa en vez de parar.</summary>
+    [Fact]
+    public async Task QueueEndedWithTracksLeft_ContinuesWithTheNextOne()
+    {
+        var engine = new FakeEngine();
+        var queue = new PlaybackQueue();
+        using var ctl = new PlaybackController(engine, queue, _repo, null, new AppEventHub());
+        ctl.PlayQueue(_ids, 3);
+        Track t = await WaitPlay(engine);
+        engine.ResetPlayed();
+        engine.Listener.OnQueueEnded(t);
+        Assert.Equal(_ids[4], (await WaitPlay(engine)).Id);
+
+        // Última pista y sin repetición: ahí sí termina.
+        engine.ResetPlayed();
+        engine.Listener.OnQueueEnded(t);
+        await Task.Delay(200);
+        Assert.False(engine.Played.Task.IsCompleted);
+        Assert.Equal(_ids[4], queue.Current);
+    }
+
+    /// <summary>1.0.8: una pista de la cola que ya no está en la biblioteca se salta en vez de no hacer nada.</summary>
+    [Fact]
+    public async Task MissingTrackInQueue_IsSkipped()
+    {
+        var engine = new FakeEngine();
+        using var ctl = new PlaybackController(engine, new PlaybackQueue(), _repo, null, new AppEventHub());
+        ctl.PlayQueue([new TrackId(987_654), _ids[2]], 0);
+        Assert.Equal(_ids[2], (await WaitPlay(engine)).Id);
+    }
+
+    /// <summary>1.0.8: contar una reproducción no pisa un favorito marcado después de cargar la pista.</summary>
+    [Fact]
+    public async Task PlayCount_DoesNotOverwriteFavorite()
+    {
+        var engine = new FakeEngine();
+        using var ctl = new PlaybackController(engine, new PlaybackQueue(), _repo, null, new AppEventHub());
+        ctl.PlayQueue(_ids, 0);
+        Track stale = await WaitPlay(engine); // copia con IsFavorite = false
+        Assert.True((await _repo.SetFavoriteAsync(stale.Id, true, default)).IsSuccess);
+        engine.Listener.OnTrackStarted(stale, automaticTransition: false);
+        Track? stored = null;
+        for (int i = 0; i < 500 && (stored?.Stats.PlayCount ?? 0) == 0; i++)
+        {
+            await Task.Delay(20);
+            stored = await _repo.GetTrackAsync(stale.Id, default);
+        }
+
+        Assert.Equal(1, stored!.Stats.PlayCount);
+        Assert.True(stored.Stats.IsFavorite);
+
+        Assert.True((await _repo.SetFavoriteAsync(stale.Id, false, default)).IsSuccess);
+        stored = await _repo.GetTrackAsync(stale.Id, default);
+        Assert.False(stored!.Stats.IsFavorite);
+        Assert.Equal(1, stored.Stats.PlayCount);
+    }
+
+    /// <summary>1.0.8: aviso de pista iniciada en segundo plano (guardado de sesión con la app oculta).</summary>
+    [Fact]
+    public async Task TrackStarted_RaisesBackgroundCheckpoint()
+    {
+        var engine = new FakeEngine();
+        using var ctl = new PlaybackController(engine, new PlaybackQueue(), _repo, null, new AppEventHub());
+        var called = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        ctl.TrackStartedInBackground = () => called.TrySetResult();
+        ctl.PlayQueue(_ids, 0);
+        engine.Listener.OnTrackStarted(await WaitPlay(engine), automaticTransition: false);
+        await called.Task.WaitAsync(TimeSpan.FromSeconds(15));
+    }
+
+    [Fact]
+    public void JumpToTrack_PrefersTheNextOccurrence()
+    {
+        var q = new PlaybackQueue();
+        q.SetQueue([new TrackId(1), new TrackId(2), new TrackId(1), new TrackId(3)], 0);
+        Assert.True(q.JumpToTrack(new TrackId(1)));
+        Assert.Equal(2, q.CurrentIndex);
+        Assert.True(q.JumpToTrack(new TrackId(1)));
+        Assert.Equal(0, q.CurrentIndex);
+        Assert.False(q.JumpToTrack(new TrackId(99)));
+        Assert.False(new PlaybackQueue().JumpToTrack(new TrackId(1)));
     }
 }

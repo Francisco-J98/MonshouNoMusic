@@ -39,6 +39,12 @@ public interface IPlaybackQueue
 
     bool JumpTo(int index);
 
+    /// <summary>
+    /// Mueve la posición actual a la aparición de <paramref name="id"/> más cercana por delante de la actual
+    /// (o, si no hay, a la primera). <c>false</c> si la pista no está en la cola.
+    /// </summary>
+    bool JumpToTrack(TrackId id);
+
     /// <summary>Copia el orden efectivo a <paramref name="destination"/> sin asignar.</summary>
     int CopyTo(Span<TrackId> destination, int offset);
 }

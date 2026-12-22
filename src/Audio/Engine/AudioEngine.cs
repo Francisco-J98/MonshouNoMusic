@@ -44,6 +44,9 @@ public sealed class AudioEngine : IAudioEngine
     private const double NextRequestLeadSeconds = 30.0;
     private const int MinStartFrames = 2048;
 
+    /// <summary>Espera del hilo de bombeo cuando no suena nada (los comandos lo despiertan antes).</summary>
+    private const int IdleWaitMilliseconds = 250;
+
     /// <summary>
     /// Adelanto máximo encolado en los generadores (s). <c>AudioStreamGeneratorPlayback.ClearBuffer</c>
     /// no puede usarse mientras el generador suena, así que tras un seek/stop solo queda este
@@ -86,7 +89,11 @@ public sealed class AudioEngine : IAudioEngine
     private bool _pausing;
     private float _volume = 1f;
     private float _ducking = 1f;
-    private bool _muted;
+
+    // Velocidad de reproducción (1 = normal). Los reproductores de Godot la aplican con PitchScale; aquí solo
+    // se usa para convertir segundos de reloj en segundos de pista.
+    private float _speed = 1f;
+    private volatile bool _muted;
     private float _appliedBusVolume = -1f;
     private bool _appliedMute;
 
@@ -204,9 +211,11 @@ public sealed class AudioEngine : IAudioEngine
             _outgoing = null;
             _current = null;
             _next = null;
+            _wake.Dispose();
         }
 
-        _wake.Dispose();
+        // Si el hilo no terminó a tiempo (E/S colgada) el evento no se libera: liberarlo hacía que el hilo
+        // lanzara ObjectDisposedException fuera de su try y cerrara el proceso con un error al salir.
     }
 
     private Result Enqueue(in EngineCommand command)
@@ -238,6 +247,12 @@ public sealed class AudioEngine : IAudioEngine
                 if (_state == PlaybackState.Playing || _pausing || (_state == PlaybackState.Loading && _outgoing is not null))
                 {
                     waitMs = UpdatePlayback(now);
+                }
+                else if (_state != PlaybackState.Loading)
+                {
+                    // En pausa o parado no hay nada que bombear: antes el hilo despertaba 100 veces por segundo
+                    // (CPU y batería en el móvil con la música parada). Cualquier comando lo despierta al momento.
+                    waitMs = IdleWaitMilliseconds;
                 }
 
                 ApplyBusVolume();
@@ -293,7 +308,8 @@ public sealed class AudioEngine : IAudioEngine
                     break;
                 case EngineCommandKind.ApplySettings:
                     _settings = cmd.Settings!;
-                    _volume = Math.Clamp(_settings.VolumeLinear, 0f, 1f);
+                    ApplySpeed(AudioSettings.ClampSpeed(_settings.PlaybackSpeed));
+                    Volatile.Write(ref _volume, Math.Clamp(_settings.VolumeLinear, 0f, 1f));
                     RecomputeReplayGain(_current);
                     RecomputeReplayGain(_next);
                     break;
@@ -846,7 +862,9 @@ public sealed class AudioEngine : IAudioEngine
 
         AnnounceIfAudible(cur);
         double position = GetPosition(cur);
-        double remaining = cur.Duration - position;
+
+        // Tiempo real que queda (a 2× una pista se acaba en la mitad): fundidos y enlaces van en tiempo real.
+        double remaining = (cur.Duration - position) / _speed;
 
         if (!cur.NextRequested && (remaining <= NextRequestLeadSeconds || cur.Duration <= NextRequestLeadSeconds) && cur.AnnouncedAudible)
         {
@@ -977,11 +995,39 @@ public sealed class AudioEngine : IAudioEngine
                 return v.ClockOffset;
             }
 
-            return v.ClockOffset + Math.Max(0, _audioClock - v.ClockStart);
+            return v.ClockOffset + (Math.Max(0, _audioClock - v.ClockStart) * _speed);
         }
 
         long consumed = Math.Max(0, ConsumedSinceStart(v));
         return (double)(v.StartFrame + consumed) / v.Source!.SampleRate;
+    }
+
+    /// <summary>
+    /// Cambia la velocidad. Las voces nativas calculan su posición como «origen + reloj × velocidad»: antes de
+    /// cambiarla se fija como nuevo origen la posición actual, para que la barra no salte. Las gestionadas
+    /// cuentan frames consumidos y no necesitan nada.
+    /// </summary>
+    private void ApplySpeed(float speed)
+    {
+        if (speed == _speed)
+        {
+            return;
+        }
+
+        RebaseNativeClock(_current);
+        RebaseNativeClock(_outgoing);
+        _speed = speed;
+    }
+
+    private void RebaseNativeClock(Voice? v)
+    {
+        if (v is null || !v.IsNative || v.PolyId == Voice.InvalidPolyId)
+        {
+            return;
+        }
+
+        v.ClockOffset = GetPosition(v);
+        v.ClockStart = _audioClock;
     }
 
     private void UpdateNativeGain(Voice? v, double now)
@@ -1035,7 +1081,9 @@ public sealed class AudioEngine : IAudioEngine
     /// </summary>
     private void FeedChannel(ManagedOutputChannel channel, Voice primary, Voice? secondary, double now)
     {
-        int targetLead = Math.Min(channel.CapacityFrames, (int)(ManagedTargetLeadSeconds * channel.SampleRate));
+        // El margen se mide en tiempo real: a 2× el generador consume el doble de frames por segundo, así que
+        // se le adelanta el doble (si no, se quedaba sin datos entre dos vueltas del bombeo y sonaba a saltos).
+        int targetLead = Math.Min(channel.CapacityFrames, (int)(ManagedTargetLeadSeconds * Math.Max(1f, _speed) * channel.SampleRate));
         int room = Math.Min(channel.FreeFrames, targetLead - channel.BufferedFrames);
         int maxFrames = Math.Min(room, _mixA.Length / 2);
         if (maxFrames <= 256)

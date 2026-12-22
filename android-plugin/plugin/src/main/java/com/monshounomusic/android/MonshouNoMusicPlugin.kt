@@ -51,6 +51,8 @@ class MonshouNoMusicPlugin(godot: Godot) : GodotPlugin(godot) {
         private val SIGNAL_PERMISSION = SignalInfo("permission_result", Int::class.javaObjectType)
         private val SIGNAL_CONSENT = SignalInfo("consent_result", Int::class.javaObjectType, Boolean::class.javaObjectType)
         private val SIGNAL_SERVICE = SignalInfo("service_state_changed", Boolean::class.javaObjectType)
+        private val SIGNAL_BROWSE = SignalInfo("browse_request", Int::class.javaObjectType, String::class.java)
+        private val SIGNAL_PLAY_REQUEST = SignalInfo("play_request", Int::class.javaObjectType, String::class.java)
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -81,7 +83,7 @@ class MonshouNoMusicPlugin(godot: Godot) : GodotPlugin(godot) {
     override fun getPluginName(): String = BuildConfig.GODOT_PLUGIN_NAME
 
     override fun getPluginSignals(): Set<SignalInfo> =
-        setOf(SIGNAL_MEDIA_COMMAND, SIGNAL_AUDIO_FOCUS, SIGNAL_PERMISSION, SIGNAL_CONSENT, SIGNAL_SERVICE)
+        setOf(SIGNAL_MEDIA_COMMAND, SIGNAL_AUDIO_FOCUS, SIGNAL_PERMISSION, SIGNAL_CONSENT, SIGNAL_SERVICE, SIGNAL_BROWSE, SIGNAL_PLAY_REQUEST)
 
     override fun onGodotSetupCompleted() {
         super.onGodotSetupCompleted()
@@ -91,6 +93,13 @@ class MonshouNoMusicPlugin(godot: Godot) : GodotPlugin(godot) {
         PlaybackHub.focusSink = PlaybackHub.FocusSink { change ->
             emitSignal(SIGNAL_AUDIO_FOCUS.name, change)
         }
+        PlaybackHub.browseSink = PlaybackHub.BrowseSink { requestId, parentId ->
+            emitSignal(SIGNAL_BROWSE.name, requestId, parentId)
+        }
+        PlaybackHub.playRequestSink = PlaybackHub.PlayRequestSink { kind, value ->
+            emitSignal(SIGNAL_PLAY_REQUEST.name, kind, value)
+        }
+        PlaybackHub.onAppReady()
     }
 
     // ---------------------------------------------------------------- Ciclo de vida
@@ -116,6 +125,8 @@ class MonshouNoMusicPlugin(godot: Godot) : GodotPlugin(godot) {
     override fun onMainDestroy() {
         PlaybackHub.commandSink = null
         PlaybackHub.focusSink = null
+        PlaybackHub.browseSink = null
+        PlaybackHub.playRequestSink = null
         focus.abandon()
         PlaybackHub.stopService()
         super.onMainDestroy()
@@ -170,11 +181,30 @@ class MonshouNoMusicPlugin(godot: Godot) : GodotPlugin(godot) {
         }
     }
 
+    /**
+     * Envía la app a segundo plano sin destruir la actividad (como el botón de inicio). La app lo usa para
+     * el botón Atrás mientras suena música: salir no debe cortar la reproducción.
+     */
+    @UsedByGodot
+    fun moveTaskToBack(): Boolean {
+        val activity = activity ?: return false
+        runOnHostThread {
+            try {
+                activity.moveTaskToBack(true)
+            } catch (e: RuntimeException) {
+                Log.w(TAG, "moveTaskToBack failed: ${e.message}")
+            }
+        }
+        return true
+    }
+
     // ---------------------------------------------------------------- Reproducción en segundo plano
 
     @UsedByGodot
     fun startPlaybackService(): Boolean {
-        if (PlaybackHub.isServiceAttached) {
+        // «Arrancado», no solo «enlazado»: con Android Auto conectado el servicio existe sin haber sido
+        // arrancado, y entonces sí hay que llamar a startForegroundService para que sobreviva al desenlace.
+        if (PlaybackHub.isServiceAttached && PlaybackHub.serviceStarted) {
             return true
         }
         return try {
@@ -209,13 +239,33 @@ class MonshouNoMusicPlugin(godot: Godot) : GodotPlugin(godot) {
 
     @UsedByGodot
     fun updateMetadata(title: String, artist: String, album: String, durationMs: Long, artwork: ByteArray) {
-        val bitmap = decodeArtwork(artwork)
+        var bitmap = decodeArtwork(artwork)
+        if (bitmap == null && artwork.isEmpty()) {
+            // Al cambiar de pista los textos llegan antes que la carátula (se extrae en segundo plano). Dentro del
+            // mismo álbum se conserva la anterior hasta que llegue la nueva, para que la notificación no parpadee.
+            val previous = PlaybackHub.nowPlaying
+            if (album.isNotEmpty() && previous.album == album) {
+                bitmap = previous.artwork
+            }
+        }
         PlaybackHub.setNowPlaying(PlaybackHub.NowPlaying(title, artist, album, durationMs, bitmap))
     }
 
     @UsedByGodot
     fun updatePlaybackState(state: Int, positionMs: Long, speed: Double) {
         PlaybackHub.setPlayback(state, positionMs, speed.toFloat())
+    }
+
+    /** Respuesta de la app a una señal `browse_request`: los elementos de una carpeta del catálogo. */
+    @UsedByGodot
+    fun provideChildren(requestId: Int, ids: Array<String>, titles: Array<String>, subtitles: Array<String>, flags: IntArray) {
+        PlaybackHub.deliverChildren(requestId, ids, titles, subtitles, flags)
+    }
+
+    /** El contenido de una carpeta del catálogo ha cambiado (cola, playlists…): quien la esté mostrando la recarga. */
+    @UsedByGodot
+    fun notifyCatalogChanged(parentId: String) {
+        PlaybackHub.notifyCatalogChanged(parentId)
     }
 
     @UsedByGodot

@@ -14,7 +14,7 @@
     <Compile Include="$(Src)Metadata/**/*.cs" Exclude="$(Src)Metadata/Artwork/ArtworkEditor.cs;$(Src)Metadata/Artwork/ArtworkTextureCache.cs" LinkBase="Src/Metadata" />
     <Compile Include="$(Src)Audio/Decoding/**/*.cs" Exclude="$(Src)Audio/Decoding/NativeStreamFactory.cs" LinkBase="Src/Audio/Decoding" />
     <Compile Include="$(Src)Audio/Engine/PlaybackQueue.cs;$(Src)Audio/Engine/PlaybackController.cs" LinkBase="Src/Audio/Engine" />
-    <Compile Include="$(Src)Platform/Abstractions/PlatformDetector.cs;$(Src)Platform/Desktop/DesktopStorageVolumeProvider.cs;$(Src)Platform/Desktop/DesktopStoragePermissionService.cs" LinkBase="Src/Platform" />
+    <Compile Include="$(Src)Platform/Abstractions/PlatformDetector.cs;$(Src)Platform/Abstractions/MediaBrowseCatalog.cs;$(Src)Platform/Desktop/DesktopStorageVolumeProvider.cs;$(Src)Platform/Desktop/DesktopStoragePermissionService.cs" LinkBase="Src/Platform" />
     <Compile Include="$(Src)UI/Theming/ColorMath.cs;$(Src)UI/Theming/DominantColorExtractor.cs;$(Src)UI/Theming/ThemePalettes.cs" LinkBase="Src/UI" />
     <Compile Include="$(Src)UI/Layout/LayoutResolver.cs;$(Src)UI/Layout/OrientationDecider.cs" LinkBase="Src/UI" />
     <Compile Include="$(Src)UI/Virtualization/VirtualListMath.cs;$(Src)UI/Gestures/GestureMath.cs;$(Src)UI/Data/SessionStore.cs" LinkBase="Src/UI" />

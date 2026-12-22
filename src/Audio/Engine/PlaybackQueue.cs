@@ -308,6 +308,26 @@ public sealed class PlaybackQueue : IPlaybackQueue
         }
     }
 
+    public bool JumpToTrack(TrackId id)
+    {
+        lock (_gate)
+        {
+            int n = _order.Length;
+            int start = Math.Max(0, _position);
+            for (int step = 1; step <= n; step++)
+            {
+                int pos = (start + step) % n;
+                if (_items[_order[pos]] == id)
+                {
+                    _position = pos;
+                    return true;
+                }
+            }
+
+            return false;
+        }
+    }
+
     public int CopyTo(Span<TrackId> destination, int offset)
     {
         lock (_gate)

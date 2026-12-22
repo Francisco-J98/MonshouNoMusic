@@ -49,6 +49,8 @@ public sealed class AndroidPluginBridge : IDisposable
     private static readonly StringName s_scanFiles = AndroidPluginContract.Methods.ScanFiles;
     private static readonly StringName s_overwriteMedia = AndroidPluginContract.Methods.OverwriteMedia;
     private static readonly StringName s_openSettings = AndroidPluginContract.Methods.OpenAppSettings;
+    private static readonly StringName s_provideChildren = AndroidPluginContract.Methods.ProvideChildren;
+    private static readonly StringName s_notifyCatalog = AndroidPluginContract.Methods.NotifyCatalogChanged;
 
     private readonly GodotObject _plugin;
     private readonly AndroidJniThread _jni = new();
@@ -60,6 +62,9 @@ public sealed class AndroidPluginBridge : IDisposable
     private readonly Callable _onPermission;
     private readonly Callable _onConsent;
     private readonly Callable _onServiceState;
+    private readonly Callable _onBrowse;
+    private readonly Callable _onPlayRequest;
+    private readonly bool _browseConnected;
     private TaskCompletionSource<PermissionStatus>? _pendingPermission;
     private int _nextRequestId = 0x4D50; // "MP": evita colisiones con otros requestCode de la actividad.
     private bool _disposed;
@@ -80,6 +85,17 @@ public sealed class AndroidPluginBridge : IDisposable
         _plugin.Connect(AndroidPluginContract.Signals.PermissionResult, _onPermission);
         _plugin.Connect(AndroidPluginContract.Signals.ConsentResult, _onConsent);
         _plugin.Connect(AndroidPluginContract.Signals.ServiceStateChanged, _onServiceState);
+
+        // Navegador multimedia (Android Auto, 1.1.0). Si el AAR exportado fuera anterior, no existen: se omiten.
+        _onBrowse = Callable.From<int, string>(OnBrowseRequest);
+        _onPlayRequest = Callable.From<int, string>(OnPlayRequest);
+        if (_plugin.HasSignal(AndroidPluginContract.Signals.BrowseRequest) && _plugin.HasSignal(AndroidPluginContract.Signals.PlayRequest))
+        {
+            _plugin.Connect(AndroidPluginContract.Signals.BrowseRequest, _onBrowse);
+            _plugin.Connect(AndroidPluginContract.Signals.PlayRequest, _onPlayRequest);
+            _browseConnected = true;
+        }
+
         ApiLevel = CallPlugin(s_getApiLevel).AsInt32();
     }
 
@@ -116,6 +132,18 @@ public sealed class AndroidPluginBridge : IDisposable
 
     public void UpdatePlaybackState(int state, long positionMs, double speed) =>
         CallPlugin(s_updateState, [state, positionMs, speed]);
+
+    /// <summary>Android Auto pide los hijos de un nodo: (requestId, parentId). Llega por el hilo de Godot.</summary>
+    public event Action<int, string>? BrowseRequested;
+
+    /// <summary>Petición de reproducir un elemento o una búsqueda: (tipo, valor).</summary>
+    public event Action<int, string>? PlayRequested;
+
+    /// <summary>Responde a <see cref="BrowseRequested"/>. Los cuatro arrays van en paralelo.</summary>
+    public void ProvideChildren(int requestId, string[] ids, string[] titles, string[] subtitles, int[] flags) =>
+        CallPlugin(s_provideChildren, [requestId, ids, titles, subtitles, flags]);
+
+    public void NotifyCatalogChanged(string parentId) => CallPlugin(s_notifyCatalog, [parentId]);
 
     public bool RequestAudioFocus() => CallPlugin(s_requestFocus).AsBool();
 
@@ -291,6 +319,10 @@ public sealed class AndroidPluginBridge : IDisposable
         _events.MediaCommands.Publish(new MediaCommandEvent((MediaCommand)command, src, argumentSeconds));
     }
 
+    private void OnBrowseRequest(int requestId, string parentId) => BrowseRequested?.Invoke(requestId, parentId ?? string.Empty);
+
+    private void OnPlayRequest(int kind, string value) => PlayRequested?.Invoke(kind, value ?? string.Empty);
+
     private void OnAudioFocusChanged(int change)
     {
         if (change is < 0 or > (int)AudioFocusChange.BecomingNoisy)
@@ -355,6 +387,11 @@ public sealed class AndroidPluginBridge : IDisposable
             _plugin.Disconnect(AndroidPluginContract.Signals.PermissionResult, _onPermission);
             _plugin.Disconnect(AndroidPluginContract.Signals.ConsentResult, _onConsent);
             _plugin.Disconnect(AndroidPluginContract.Signals.ServiceStateChanged, _onServiceState);
+            if (_browseConnected)
+            {
+                _plugin.Disconnect(AndroidPluginContract.Signals.BrowseRequest, _onBrowse);
+                _plugin.Disconnect(AndroidPluginContract.Signals.PlayRequest, _onPlayRequest);
+            }
         }
 
         lock (_pendingLock)
