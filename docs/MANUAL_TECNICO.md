@@ -1,6 +1,6 @@
 # Monshou No Music — Manual técnico
 
-**Versión 1.1.0** · Godot 4.8 .NET · C# 14 / .NET 10 LTS · renderer Compatibility (`gl_compatibility`)
+**Versión 1.1.1** · Godot 4.8 .NET · C# 14 / .NET 10 LTS · renderer Compatibility (`gl_compatibility`)
 · Windows, Linux, macOS y Android 7+ (API 24–36)
 
 Este manual es la referencia única para compilar, probar, exportar, mantener y ampliar el
@@ -8,6 +8,9 @@ reproductor. El detalle de diseño de cada subsistema está en los documentos de
 enlazan en cada sección:
 [F1](FASE_1_ARQUITECTURA.md) · [F2](FASE_2_AUDIO_Y_PLATFORM.md) · [F3](FASE_3_METADATOS_Y_PLAYLISTS.md) ·
 [F4](FASE_4_UI_UX.md) · [F5](FASE_5_PRODUCCION.md).
+
+Para usar la app, el [manual de usuario](MANUAL_USUARIO.md). Para ver qué cambió en cada versión, el
+[historial](../CHANGELOG.md). Revisado el 23 de diciembre de 2026 contra el código de la 1.1.1.
 
 ---
 
@@ -20,22 +23,23 @@ Reproductor de música **100 % offline**:
 - MP3, Ogg y WAV con los decodificadores nativos de Godot; FLAC con un decodificador propio en C#;
 - edición atómica de tags y carátulas, letras `.lrc`;
 - playlists manuales, inteligentes y `.m3u8`;
+- temporizador de apagado, velocidad de 0,5× a 2×, navegación por carpetas y estadísticas de escucha (1.1.0);
 - renombrar, mover y borrar ficheros con permisos reales, incluido Scoped Storage en Android 11+;
-- segundo plano y pantalla de bloqueo en Android (servicio en primer plano + MediaSession) y teclas multimedia y bandeja en escritorio;
+- segundo plano y pantalla de bloqueo en Android (servicio en primer plano + MediaSession) y teclas multimedia y bandeja en escritorio; catálogo para Android Auto (1.1.0, sin probar en un coche);
 - UI adaptativa (vertical, apaisada, coche, multipanel) con temas dinámicos y rotación por sensores.
 
 | Capa | Ficheros C# | Líneas | Responsabilidad |
 |---|---:|---:|---|
-| `Core/` | 53 | 3 677 | Dominio, contratos, primitivas Zero-GC, eventos, logger, `Result` |
-| `Utils/` | 15 | 1 560 | Texto, rutas, IO atómica, hashing, numérica SIMD |
-| `Audio/` | 20 | 4 353 | Motor (voces, bombeo, transiciones), decodificación, DSP |
-| `Storage/` | 9 | 3 277 | SQLite, escáner, ficheros, playlists, ajustes |
-| `Metadata/` | 28 | 5 627 | Lectura y escritura de tags, carátulas, letras |
-| `Platform/` | 18 | 2 491 | Android (puente al plugin Kotlin), escritorio, servicios de Godot |
-| `UI/` | 62 | 12 557 | Shell, vistas, lista virtualizada, temas, gestos, layouts, diagnóstico |
-| `App/` | 1 | 442 | Composition root (`AppBootstrap`, autoload) |
-| Plugin Android (Kotlin) | — | 1 147 | Servicio, MediaSession, AudioFocus, MediaStore |
-| Pruebas y benchmarks | — | 3 603 | §7 |
+| `Core/` | 54 | 3 850 | Dominio, contratos, primitivas Zero-GC, eventos, logger, `Result` |
+| `Utils/` | 17 | 1 707 | Texto, rutas, IO atómica, hashing, numérica SIMD |
+| `Audio/` | 20 | 5 180 | Motor (voces, bombeo, transiciones), decodificación, DSP |
+| `Storage/` | 9 | 3 644 | SQLite, escáner, ficheros, playlists, ajustes |
+| `Metadata/` | 28 | 5 749 | Lectura y escritura de tags, carátulas, letras |
+| `Platform/` | 21 | 3 553 | Android (puente al plugin Kotlin), escritorio, servicios de Godot |
+| `UI/` | 70 | 15 587 | Shell, vistas, lista virtualizada, temas, gestos, layouts, diagnóstico |
+| `App/` | 1 | 509 | Composition root (`AppBootstrap`, autoload) |
+| Plugin Android (Kotlin) | — | 1 481 | Servicio, MediaSession, Android Auto, AudioFocus, MediaStore |
+| Pruebas y benchmarks | — | 4 678 | §7 |
 
 ---
 
@@ -64,6 +68,8 @@ UI ──► Audio, Storage, Metadata, Platform ──► Core ◄── Utils
 | `MonshouNoMusic.AudioPump` | `AudioEngine` | Cola de comandos, voces, fundidos, gapless y crossfade. **Sigue vivo con la app en segundo plano** |
 | `DecodeWorker` | Audio | Decodificación FLAC (unos 2 s por fuente en `RingBuffer<float>`) y remuestreo |
 | `MonshouNoMusic.Logger` | Logger | Formatea y escribe logs (productores sin asignaciones) |
+| `AndroidJniThread` | `AndroidPluginBridge` | Llamadas al plugin que no salen del hilo principal (1.0.7) |
+| Temporizador de .NET | `PlaybackController` | Temporizador de apagado. No usa `_Process`, que Android detiene en segundo plano (1.1.0) |
 | Pool de .NET | Storage y Metadata | Escaneo (`Channel<T>`), SQLite, escritura de tags, carátulas |
 
 ### 2.3 Flujo de reproducción
@@ -76,12 +82,18 @@ PlaybackController ──Play/PrepareNext──► AudioEngine (cola de comandos
         │        MP3/Ogg/WAV → AudioStreamPolyphonic (voces nativas)
         │        FLAC → DecodeWorker → RingBuffer → AudioStreamGenerator
         │                                   ▼
-        └── IMediaSessionBridge     Bus "Music": Amplify → EQ10 → Limiter → Spectrum → Master
+        └── IMediaSessionBridge     Bus "Music": Amplify → EQ10 → Limiter → Spectrum
+                                                    → PitchShift (solo con velocidad ≠ 1×) → Master
 ```
 
 - La pista siguiente se pide 30 s antes del final.
 - Si las dos pistas son FLAC de igual frecuencia, el gapless es exacto a la muestra; en el resto
   de casos tiene la precisión de un bloque de mezcla.
+- La posición sale de un reloj de audio que se detiene si el driver no mezcla (1.0.7).
+- La velocidad se aplica con `PitchScale` en los reproductores; «Mantener el tono» la compensa con
+  `AudioEffectPitchShift` (1.1.0).
+- Si la cola cambia después de enlazar la pista siguiente, se vuelve a preparar (1.0.8).
+- En pausa o parado, los hilos de audio duermen y cualquier orden los despierta (1.0.8).
 - Un fallo salta a la siguiente pista. Con 10 fallos seguidos, la reproducción se detiene.
 - AudioFocus:
   - «puede atenuar»: volumen al 20 %;
@@ -120,11 +132,11 @@ Detalle en [F3](FASE_3_METADATOS_Y_PLAYLISTS.md).
 
 - `MainShell` resuelve el layout (`LayoutResolver`: vertical, apaisado, coche o multipanel) y
   reconstruye la navegación.
-- `ThemeService` aplica temas `Resource` (AMOLED `#000000`, Pizarra `#121212`, Claro) con acento
-  manual o tomado de la carátula (`DominantColorExtractor`, Zero-GC).
+- `ThemeService` aplica los temas AMOLED `#000000`, Pizarra `#121212`, Claro `#FAFAFA` y Estelar
+  `#05070F`, con acento manual o tomado de la carátula (desactivado por defecto desde la 1.0.6) (`DominantColorExtractor`, Zero-GC).
 - `VirtualList` recicla unas 15 filas para cualquier tamaño de lista.
-- `OrientationDecider` combina `DisplayServer.SensorOrientation` con `Input.GetGravity()`, con
-  histéresis.
+- `OrientationDecider` usa `Input.GetGravity()` como señal principal, con histéresis.
+  `DisplayServer.OrientationChanged` solo se usa si no hay gravedad (1.0.2).
 
 Detalle en [F4](FASE_4_UI_UX.md).
 
@@ -256,16 +268,20 @@ compila con **0 avisos**; mantenlo así, porque CI usa `-warnaserror`.
 
 | Comando | Qué valida |
 |---|---|
-| `dotnet test tests/MonshouNoMusic.Tests -c Release` | 216 pruebas: unitarias, integración, fuzzing y seguridad ([F5 §3–6](FASE_5_PRODUCCION.md)) |
+| `dotnet test tests/MonshouNoMusic.Tests -c Release` | 245 pruebas: unitarias, integración, fuzzing y seguridad ([F5 §3–6](FASE_5_PRODUCCION.md)) |
 | `dotnet run -c Release --project tests/MonshouNoMusic.Benchmarks` | 23 hot-paths a 0 B/op. Código de salida 1 si alguno asigna |
 | `godot --headless --path . res://scenes/Diagnostics/AudioSmokeTest.tscn` | Motor de audio real con la biblioteca del usuario |
 | `godot --headless --path . res://scenes/Diagnostics/MetadataSmokeTest.tscn` | Carátulas, caché LRU y tags reales, solo sobre copias |
-| `godot --path . res://scenes/Diagnostics/UiSmokeTest.tscn` | 32 comprobaciones: layouts, secciones, temas, 200 000 filas a 0 B, entrada táctil sintética |
-| `godot --path . res://scenes/Diagnostics/UiClickTest.tscn` | 75 comprobaciones (incluye arrastre y toques táctiles, riel en apaisado, ancho y alto de páginas a 360 dp, abrir álbumes, modo coche en móviles y playlist inteligente) con clics reales sobre la app arrancada como en producción: servicios conectados, biblioteca, reproducir, temas, acento, modo coche, añadir carpeta, ecualizador, playlists |
+| `godot --path . res://scenes/Diagnostics/UiSmokeTest.tscn` | 33 comprobaciones: layouts, secciones, temas, 200 000 filas a 0 B, entrada táctil sintética |
+| `godot --path . res://scenes/Diagnostics/UiClickTest.tscn` | 123 comprobaciones (incluye arrastre y toques táctiles, riel en apaisado, ancho y alto de páginas a 360 dp, abrir álbumes, modo coche en móviles y playlist inteligente) con clics reales sobre la app arrancada como en producción: servicios conectados, biblioteca, reproducir, temas, acento, modo coche, añadir carpeta, ecualizador, playlists, temporizador, velocidad y estadísticas |
 | `bash tests/Fixtures/generate_fixtures.sh` | Regenera las muestras (requiere `ffmpeg` y `flac`) |
 
 Las escenas de diagnóstico salen con código 0 si todo pasa y 1 si algo falla. Se excluyen de las
 exportaciones.
+
+Última ejecución completa: 23 de diciembre de 2026 sobre la 1.1.1 en Linux, todo correcto. `UiClickTest` necesita una
+ruta de usuario corta: con una carpeta personal más larga falló 1 de 115 (en la 1.1.0) («importar .m3u8 cabe», 352 dp de 344), porque
+el ancho del selector de archivos depende de la longitud de la ruta. Con una ruta corta pasan todas.
 
 ---
 
@@ -285,7 +301,9 @@ Comandos, firma y verificación en [F5 §8](FASE_5_PRODUCCION.md). En resumen:
    (`<Version>`). En Android, incrementa también `version/code` en los presets.
 2. `dotnet build -c ExportRelease` y luego `godot --headless --path . --import`.
 3. `godot --headless --path . --export-release "<preset>" <salida>`.
-4. Android release: keystore propio. Pasa las credenciales por el diálogo o con las variables
+4. Para que un APK de prueba se instale encima del anterior, fírmalo siempre con el mismo keystore. Los APK de la
+   1.0.7 a la 1.1.1 usan `build-keys/debug.keystore`, que se guarda aparte del código.
+   Android release: keystore propio. Pasa las credenciales por el diálogo o con las variables
    `GODOT_ANDROID_KEYSTORE_RELEASE_PATH`, `GODOT_ANDROID_KEYSTORE_RELEASE_USER` y
    `GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD`. **Nunca las guardes en el preset ni en el repositorio.**
 5. CI: crea una etiqueta `vX.Y.Z` y el job `export` publica los cinco artefactos (ver los secretos
@@ -305,6 +323,8 @@ Comandos, firma y verificación en [F5 §8](FASE_5_PRODUCCION.md). En resumen:
 | Biblioteca vacía tras extraer la tarjeta SD | La carpeta es inaccesible, no se ha borrado | Las pistas se conservan. Al volver a montarla, el siguiente escaneo las reactiva |
 | Linux sin controles en el panel del sistema | No hay bus D-Bus de sesión | El log lo indica (`MPRIS disabled`). Las teclas siguen funcionando con la ventana enfocada |
 | macOS: «no se puede abrir porque no se puede verificar el desarrollador» | Build sin notarizar | Clic derecho → Abrir, o firmar y notarizar (F5 §8.2) |
+| La app dice que no puede abrir la biblioteca tras instalar una versión anterior | La 1.1.0 la actualizó al esquema 2 | Vuelve a la 1.1.0 o borra los datos de la app |
+| Android Auto no muestra la app | APK instalado a mano | Activa «Fuentes desconocidas» en los ajustes de desarrollador de Android Auto (§6.1) |
 | Android: la música se corta al apagar la pantalla | Optimización de batería del fabricante | Ajustes → Batería → sin restricciones para Monshou No Music |
 
 Logs: `user://logs/`. En Android también por `adb logcat -s godot`. El nivel se ajusta en
@@ -352,6 +372,7 @@ Lo automatizado está en §7. Antes de publicar, en dispositivos reales:
 > - Los sensores que use la app deben activarse en `project.godot` (`input_devices/sensors/*`): Godot 4.8
 >   los trae apagados.
 > - Para revisar layouts de móvil en escritorio: `godot --path . -- --mobile-preview=2.75`.
+
 > **Reglas de Android y vertical (1.0.4).**
 > - Ninguna biblioteca nativa de NuGet para `linux-*` debe acabar en el APK. El RID `android-*` cae a
 >   `linux-*` cuando el paquete no trae binario Android; `MonshouNoMusic.csproj` retira
@@ -366,3 +387,21 @@ Lo automatizado está en §7. Antes de publicar, en dispositivos reales:
 > - Un `Label` con texto variable (estados, errores, rutas) debe ajustar (`AutowrapMode`) o recortar
 >   (`TextOverrunBehavior` + `ClipText`). Si no, su ancho mínimo ensancha la página por encima de la
 >   pantalla. `UiClickTest` lo comprueba a 360 dp.
+
+---
+
+## 12. Fallos de la 1.1.0 corregidos en la 1.1.1
+
+Encontrados el 23 de diciembre de 2026 al hacer las capturas de la 1.1.0 y corregidos el mismo día. No queda ninguno
+abierto. Comprobado en Linux con las pruebas de la tabla y con capturas; no en un teléfono.
+
+| # | Fallo en la 1.1.0 | Causa | Arreglo | Prueba |
+|---|---|---|---|---|
+| 1 | **La letra salía con una letra por línea**, en móvil y en escritorio | El margen que envuelve las líneas dentro del desplazable medía su mínimo | `LyricsView`: el margen lleva `SizeFlagsHorizontal = ExpandFill` | `UiClickTest`: «letra: el texto ocupa el ancho de la página» |
+| 2 | El modo coche se cortaba por la derecha en vertical | Los cinco botones a tamaño completo piden 544 dp y un teléfono tiene de 360 a 430 | `CarModeView`: en vertical el tamaño de los botones depende también del ancho; por debajo de 400 dp se estrechan huecos y márgenes | `UiClickTest`: «modo coche … cabe a lo ancho» a 411×891 y 360×780 (necesita 396 y 348) |
+| 3 | El panel derecho de escritorio se cortaba | La fila de transporte pedía 368 dp con los márgenes y el panel tiene 344 | `NowPlayingView`: separación de 4 dp en esa fila | `UiClickTest`: «escritorio: el panel derecho cabe a lo ancho» (necesita 344 de 344) |
+| 4 | No se mostraban las carátulas `cover.jpg`, `folder.jpg` o `front.jpg` de la carpeta | El escáner solo daba clave de carátula a las pistas con imagen incrustada | `LibraryScanner` consulta `FolderArtwork.ExistsIn` (nuevo, en `Utils/IO`), una vez por carpeta. El lector usa la misma lista de nombres | xUnit `Scanner_FolderCoverGivesArtworkToTracksWithoutEmbeddedPicture` |
+| 5 | «Acento desde la carátula» no se notaba hasta la siguiente canción | Activar la opción no volvía a extraer el color | `ThemeService` recuerda la carátula de la pista actual y la usa al activar la opción | Captura `movil_reproductor_acento_caratula.png`; sin prueba automática |
+
+Límites del arreglo 4: las pistas que ya estaban en la biblioteca no se vuelven a leer en un escaneo normal, así que hace
+falta un «Reescaneo completo». Lo mismo si se añade o se cambia la imagen de la carpeta más tarde.

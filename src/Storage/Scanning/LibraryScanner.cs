@@ -365,6 +365,8 @@ public sealed class LibraryScanner : ILibraryScanner
 
     private async Task ReadMetadataAsync(ScanState state, ChannelReader<ScanItem> reader, ChannelWriter<Track> writer, CancellationToken ct)
     {
+        string? coverDirectory = null;
+        bool coverInDirectory = false;
         await foreach (ScanItem item in reader.ReadAllAsync(ct).ConfigureAwait(false))
         {
             Result<MetadataReadResult> read;
@@ -395,6 +397,22 @@ public sealed class LibraryScanner : ILibraryScanner
 
             MetadataReadResult meta = read.Value;
             DateTime now = DateTime.UtcNow;
+
+            // Sin carátula embebida vale la imagen de la carpeta (cover.jpg, folder.jpg…). El resultado se
+            // recuerda por carpeta: un álbum entero comparte la misma respuesta (1.1.1).
+            bool hasArtwork = meta.HasEmbeddedArtwork;
+            if (!hasArtwork)
+            {
+                string? directory = Path.GetDirectoryName(item.Path);
+                if (!string.Equals(directory, coverDirectory, StringComparison.Ordinal))
+                {
+                    coverDirectory = directory;
+                    coverInDirectory = FolderArtwork.ExistsIn(directory);
+                }
+
+                hasArtwork = coverInDirectory;
+            }
+
             var track = new Track
             {
                 Id = item.ExistingId,
@@ -402,7 +420,7 @@ public sealed class LibraryScanner : ILibraryScanner
                 Metadata = meta.Metadata,
                 Audio = meta.Audio,
                 ReplayGain = meta.ReplayGain,
-                Artwork = meta.HasEmbeddedArtwork ? new ArtworkKey(Fnv1a64.ArtworkKeyForFile(item.Path, item.ModifiedUtcTicks)) : ArtworkKey.None,
+                Artwork = hasArtwork ? new ArtworkKey(Fnv1a64.ArtworkKeyForFile(item.Path, item.ModifiedUtcTicks)) : ArtworkKey.None,
                 FileSizeBytes = item.SizeBytes,
                 FileModifiedUtc = new DateTime(item.ModifiedUtcTicks, DateTimeKind.Utc),
                 DateAddedUtc = now,

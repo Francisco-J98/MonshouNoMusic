@@ -3,6 +3,19 @@
 **Entregable:** `Fase2_Audio_Storage_Background.zip`
 **Motor:** Godot 4.8 .NET (`Godot.NET.Sdk/4.8.0`) · **Runtime:** .NET 10 · **Lenguaje:** C# 14 · **Android:** plugin v2 Kotlin 2.2 / AGP 8.13.2
 
+> **Revisado para la 1.1.1.** El texto describe el comportamiento actual, salvo §2, que conserva la verificación original de
+> la Fase 2. Cambios posteriores:
+>
+> - 1.0.2: escaneos en cola y carpetas descubiertas con MediaStore.
+> - 1.0.4: la `libe_sqlite3.so` de Linux ya no pisa la de Android en el APK.
+> - 1.0.5: fundido al saltar de pista y audio que sigue en segundo plano.
+> - 1.0.7: reloj de audio, hilo JNI dedicado y notificación con ritmo limitado.
+> - 1.0.8: hilos dormidos en pausa y pista siguiente vuelta a enlazar si cambia la cola.
+> - 1.1.0: velocidad, temporizador, pistas largas, historial de escucha, carpetas y Android Auto.
+> - 1.1.1: el escáner da carátula a las pistas que solo tienen la imagen de la carpeta.
+>
+> El detalle de cada una está en [`FASE_5_PRODUCCION.md`](FASE_5_PRODUCCION.md) §4.
+
 ---
 
 ## 1. Qué se entrega
@@ -63,7 +76,8 @@ contra el SDK real, pero la validación en dispositivo queda para la Fase 5.
                  │  (MP3 / Ogg / WAV nativos)          AudioStreamGenerator ◄─ RingBuffer ◄─ DecodeWorker │
                  └────────────────────────────────────────────────────────────────────────────────────────┘
                                          │
-                       Bus "Music": Amplify (preamp) → EQ10 → HardLimiter (-0.3 dB) → SpectrumAnalyzer → Master
+                       Bus "Music": Amplify (preamp) → EQ10 → HardLimiter (-0.3 dB) → SpectrumAnalyzer
+                                    → PitchShift (activo solo con velocidad ≠ 1× y «Mantener el tono») → Master
 ```
 
 - **Hilo propio.** El motor no depende de `_Process`: en Android, cuando la actividad pasa a
@@ -71,14 +85,15 @@ contra el SDK real, pero la validación en dispositivo queda para la Fase 5.
   (`AudioStreamPlaybackPolyphonic.PlayStream/StopStream/SetStreamVolume`,
   `AudioStreamGeneratorPlayback.PushBuffer/GetFramesAvailable`) son seguras desde otros hilos.
 - **Voces nativas.** Un único `AudioStreamPolyphonic` (6 voces) reproduce MP3/Ogg/WAV cargados con
-  `LoadFromBuffer`. La posición se calcula con reloj monotónico desde el inicio de la voz.
+  `LoadFromBuffer`. La posición se calcula con un reloj de audio que no avanza mientras el driver no
+  mezcla (`AudioServer.GetTimeSinceLastMix`, 1.0.7).
 - **Voces gestionadas (FLAC).** `DecodeWorker` mantiene ~2 s decodificados por fuente en un
   `RingBuffer<float>`; el bombeo empuja al generador de la frecuencia de la pista (44,1/48/88,2/96/
   176,4/192/32/22,05 kHz) sin remuestrear. Otras frecuencias se remuestrean a 48 kHz en el hilo de
   decodificación (`LinearResampler`).
 - **Adelanto limitado a 100 ms.** `AudioStreamGeneratorPlayback.ClearBuffer()` falla mientras el
   generador suena (`Condition "active" is true`, comprobado en Godot 4.8), así que el motor nunca
-  vacía el generador: limita lo encolado a 100 ms y, en seek/stop, añade un fundido de 15 ms
+  vacía el generador: limita lo encolado a 100 ms (multiplicados por la velocidad, 1.1.0) y, en seek/stop, añade un fundido de 15 ms
   (`PushFadeOutTail`) tras lo encolado para evitar clics.
 
 ### 3.2 Transiciones
@@ -88,6 +103,7 @@ contra el SDK real, pero la validación en dispositivo queda para la Fase 5.
 | FLAC → FLAC misma frecuencia, gapless | **Exacto a la muestra**: la siguiente fuente continúa en el mismo bloque del mismo generador |
 | Resto (nativo ↔ nativo, nativo ↔ FLAC, FLAC de distinta frecuencia) | Arranque programado con espera activa en los últimos ms; precisión del orden de un bloque de mezcla de Godot (≈5–20 ms según dispositivo) |
 | Crossfade (0–12 s) | Curva de potencia constante (seno/coseno) entre voz saliente y entrante; ganancia aplicada por bloque con rampa |
+| Salto manual (siguiente, anterior, tocar otra) | La que sonaba baja en 0,35 s y la nueva entra en 80 ms (1.0.5) |
 | Pausa / reanudación / seek | Fundidos de 40 / 60 / 15 ms |
 
 La pista siguiente se solicita al controlador 30 s antes del final (`OnNextTrackRequested`) para
@@ -116,6 +132,13 @@ foco: *ducking* al 20 %, pausa/reanudación en pérdidas temporales, pausa en p�
 desconectar auriculares. `PlaybackQueue` es thread-safe, con shuffle que mantiene la pista actual
 y modos de repetición.
 
+### 3.6 Velocidad, temporizador y pistas largas (1.1.0)
+
+- **Velocidad** (`IPlaybackSpeedControl`, implementado por `AudioOutputGraph`): 0,5× a 2× con `PitchScale` en todos los
+  reproductores. «Mantener el tono» activa `AudioEffectPitchShift` con el factor inverso.
+- **Temporizador:** `PlaybackController.StartSleepTimer`, `SleepAtEndOfTrack` y `CancelSleepTimer`. Fundido de 6 s y pausa.
+- **Pistas largas:** las de 10 minutos o más guardan su posición en `track_resume` y se retoman al elegirlas.
+
 ## 4. Biblioteca
 
 ### 4.1 SQLite
@@ -126,6 +149,10 @@ y modos de repetición.
   por `user_version`.
 - Tablas `folders`, `tracks` (columnas `sort_*` sin artículos y `search_key` normalizado),
   `playlists`, `playlist_items`; índices por artista/álbum/título/género/año/carpeta/fecha.
+- Esquema v2 (1.1.0): añade `play_history` (una fila por reproducción) y `track_resume`. La migración desde v1 es automática;
+  una versión anterior de la app no abre una base v2.
+- `RecordPlayAsync` y `SetFavoriteAsync` cambian solo su campo (1.0.8). `GetListeningStatsAsync` calcula las estadísticas y
+  `GetGroupsAsync` agrupa por álbum, artista, género o carpeta.
 - Búsqueda: FTS5 de contenido externo sincronizado por triggers; cada palabra se cita y se busca
   por prefijo (`"luna"* "fue"*`), por lo que la entrada del usuario nunca se interpreta como SQL ni
   como sintaxis FTS.
@@ -146,6 +173,8 @@ Enumerador (1) ──Channel<ScanItem>(1024)──► Lectores de metadatos (N =
   expulsada o un disco USB desconectado no vacía la biblioteca.
 - Progreso con límite de 4 Hz por `DeferredScanProgress` (Zero-GC hacia la UI). Cancelable.
 - Detecta `.lrc` con el mismo nombre.
+- Los escaneos se encolan: pedir uno mientras corre otro ya no lo descarta (1.0.2).
+- En Android, `MusicDirectoryDiscovery` consulta MediaStore para vigilar las carpetas con audio de todos los volúmenes (1.0.2).
 
 ### 4.3 Lector de metadatos (`BasicMetadataReader`)
 
@@ -161,7 +190,8 @@ Formato detectado por contenido, no por extensión. Nunca lanza ante ficheros co
 Tags: título, artista(s), artista del álbum, álbum, género (incl. códigos ID3v1), compositor,
 comentario, letra, año, pista/total, disco/total y `REPLAYGAIN_*` (Vorbis y `TXXX`).
 Carátula: embebida (preferencia portada frontal) o `cover/folder/front.jpg|png|webp` de la carpeta,
-devuelta en un buffer de `ArrayPool`. La escritura de tags y la caché LRU de texturas son de la Fase 3.
+devuelta en un buffer de `ArrayPool`. Desde la
+1.1.1 el escáner también las tiene en cuenta (`FolderArtwork`). La escritura de tags y la caché LRU de texturas son de la Fase 3.
 
 ### 4.4 Ajustes (`JsonSettingsStore`)
 
@@ -208,7 +238,7 @@ android-plugin/
         ├── res/values/strings.xml
         └── java/com/monshounomusic/android/
             ├── MonshouNoMusicPlugin.kt     # singleton "MonshouNoMusicAndroid": métodos @UsedByGodot y señales
-            ├── PlaybackService.kt       # ForegroundService + MediaSessionCompat + notificación MediaStyle
+            ├── PlaybackService.kt       # MediaBrowserServiceCompat + MediaSessionCompat + notificación MediaStyle
             ├── PlaybackHub.kt           # estado compartido plugin ↔ servicio
             ├── AudioFocusController.kt  # AudioFocusRequestCompat
             ├── MediaStoreHelper.kt      # búsqueda, borrar/renombrar/mover, consentimiento, MediaScanner
@@ -230,8 +260,8 @@ Los AAR precompilados se incluyen en `addons/MonshouNoMusicAndroid/bin/{debug,re
    **después** `GodotLib.focusin()` en el hilo de render (en `onMainPause` vía post al looper y en
    `onMainStop`), lo que reanuda el driver (comportamiento verificado en el código fuente de
    Godot 4.8: `GodotGLRenderView.onActivityPaused` y `os_android.cpp`).
-4. El hilo de bombeo C# sigue alimentando las voces; las actualizaciones de la notificación se
-   llaman desde ese hilo (JNI adjunta el hilo automáticamente).
+4. El hilo de bombeo C# sigue alimentando las voces. `AndroidMediaSessionBridge` guarda el último estado y lo envía desde un
+   único hilo JNI (`AndroidJniThread`); el servicio publica como mucho una notificación cada 300 ms (1.0.7).
 5. Los comandos de la notificación/auriculares/Bluetooth llegan como señales en el hilo de Godot,
    que sigue procesando eventos encolados, y se publican de forma síncrona en
    `AppEventHub.MediaCommands` (no por la cola diferida, porque `_Process` no corre en segundo plano).
@@ -240,22 +270,31 @@ Los AAR precompilados se incluyen en `addons/MonshouNoMusicAndroid/bin/{debug,re
 
 | Método | Descripción |
 |---|---|
-| `getApiLevel()`, `getDisplayDensity()`, `getNativeLibraryDir()`, `openAppSettings()` | Sistema |
+| `getApiLevel()`, `getDisplayDensity()`, `getNativeLibraryDir()`, `getApkPath()`, `getSqliteLoadError()`, `openAppSettings()`, `moveTaskToBack()` | Sistema |
 | `startPlaybackService()`, `stopPlaybackService()`, `setKeepAudioAlive(bool)` | Servicio |
 | `updateMetadata(title, artist, album, durationMs, artworkBytes)` | Notificación / pantalla de bloqueo (carátula reducida a ≤ 512 px) |
 | `updatePlaybackState(state, positionMs, speed)` | Estado y barra de progreso |
+| `provideChildren(…)`, `notifyCatalogChanged(…)` | Catálogo de Android Auto (1.1.0) |
 | `requestAudioFocus()`, `abandonAudioFocus()` | Foco |
 | `getAudioPermissionStatus()`, `requestAudioPermission()` | `READ_MEDIA_AUDIO` / `READ_EXTERNAL_STORAGE` + `POST_NOTIFICATIONS` |
 | `getStorageVolumes()`, `queryMediaStoreAudio(offset, limit)` | Volúmenes y colección de audio (JSON) |
-| `findMediaStoreEntry(path)`, `getMediaPath(uri)`, `deleteMedia`, `renameMedia`, `moveMedia`, `requestWriteConsent`, `requestDeleteConsent`, `scanFiles` | MediaStore |
+| `findMediaStoreEntry(path)`, `getMediaPath(uri)`, `deleteMedia`, `renameMedia`, `moveMedia`, `overwriteMedia`, `requestWriteConsent`, `requestDeleteConsent`, `scanFiles` | MediaStore |
 
 | Señal | Argumentos |
 |---|---|
-| `media_command` | `command:int, source:int, argSeconds:float` (`MediaCommand`, `MediaCommandSource`) |
+| `media_command` | `command:int, source:int, argSeconds:double` (`MediaCommand`, `MediaCommandSource`) |
 | `audio_focus_changed` | `change:int` (`AudioFocusChange`, incluye `BecomingNoisy`) |
 | `permission_result` | `status:int` (`PermissionStatus`) |
 | `consent_result` | `requestId:int, granted:bool` |
 | `service_state_changed` | `running:bool` |
+| `browse_request` | `requestId:int, parentId:string` (Android Auto pide una lista) |
+| `play_request` | `kind:int, value:string` (Android Auto elige una canción o pide por voz) |
+
+### 6.2.1 Android Auto (1.1.0, sin probar en un coche ni en el simulador)
+
+`PlaybackService` está exportado para que Android Auto pueda conectarse, e `isTrustedBrowser` limita quién ve el catálogo.
+`MediaBrowseCatalog` (C#, sin dependencias de Android) construye las listas: 500 canciones y 1 000 grupos como máximo.
+`AndroidAutoBridge` une ambas partes. La app debe estar abierta en el teléfono, porque el audio lo produce Godot.
 
 ### 6.3 SQLite en Android
 
@@ -294,7 +333,7 @@ como obsoleto).
 desktop), ajustes, repositorio, lector de metadatos, `DecodeWorker`, grafo de audio, motor, cola,
 EQ, espectro, sesión multimedia, permisos, gateway de ficheros, volúmenes, controlador, escáner y
 servicio de ficheros. En segundo plano: carga ajustes, abre la BD, añade carpetas por defecto si no
-hay ninguna (Música del usuario / `XDG_MUSIC_DIR` / `/Music` de cada volumen) y lanza el escaneo
+hay ninguna (Música del usuario / `XDG_MUSIC_DIR` en escritorio; en Android, las que indique MediaStore) y lanza el escaneo
 incremental. En Android, el primer escaneo espera a que se conceda el permiso de lectura.
 El apagado cancela el escaneo y libera los servicios en orden inverso al registro; el grafo de
 audio deja drenar al `AudioServer` para no dejar fugas.
@@ -316,6 +355,7 @@ carátulas, y reproduce todo saltando al final de cada pista para forzar transic
 - Tras un seek pueden oírse hasta 100 ms de audio previo (terminados en fundido): `ClearBuffer`
   no es utilizable con el generador activo.
 - macOS: teclas multimedia solo con la ventana enfocada.
+- MPRIS informa siempre de velocidad 1× (`Rate`), aunque se cambie en la app.
 - En Android 12+, si el sistema bloquea iniciar el servicio desde segundo plano (sin interacción
   del usuario), la notificación se muestra igualmente pero sin primer plano; se reintenta al
   siguiente comando de reproducción.

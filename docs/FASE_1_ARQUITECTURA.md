@@ -4,6 +4,19 @@
 **Motor:** Godot 4.8 .NET (`Godot.NET.Sdk/4.8.0`) · **Runtime:** .NET 10 (`net10.0`) · **Lenguaje:** C# 14
 **Renderer:** Compatibility (`gl_compatibility`, OpenGL 3.3 / GLES 3)
 
+> **Revisado para la 1.1.1.** La arquitectura y las reglas de dependencia siguen vigentes. Este documento describe el punto de
+> partida: el árbol de §3 y la verificación de §2 son los de la Fase 1. Desde entonces se han implementado todas las capas y
+> han cambiado estos puntos:
+>
+> - La escena principal es `MainShell` (Fase 4). `BootDiagnosticsView` queda en `scenes/Diagnostics/`.
+> - Contratos añadidos: `IPlaybackSpeedControl`, `IMetadataEditor`, `IArtworkInvalidator`, `IArtworkSource`,
+>   `IPlatformFileGateway` e `IAudioEngineListener`.
+> - `project.godot` activa el sensor de gravedad (`input_devices/sensors/enable_gravity`), que Godot trae apagado (1.0.2).
+> - Los servicios se resuelven en `_Ready`, nunca en `_EnterTree` (1.0.1).
+> - El bombeo de audio corre en un hilo propio, no en `_Process` como se preveía en §5.1.
+>
+> Estado actual: [`MANUAL_TECNICO.md`](MANUAL_TECNICO.md).
+
 ---
 
 ## 1. Objetivo de la fase

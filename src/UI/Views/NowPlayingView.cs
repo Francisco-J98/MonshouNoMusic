@@ -114,7 +114,8 @@ public sealed partial class NowPlayingView : Control
         VBoxContainer seek = UiFactory.VBox(0, _seek, UiFactory.Margin(UiFactory.HBox(0, _elapsed, _total), 10, 0, 10, 0));
 
         // Transporte
-        HBoxContainer transport = UiFactory.HBox(8, _shuffle, UiFactory.Spacer(), _prev, _play, _next, UiFactory.Spacer(), _repeat);
+        // Separación de 4: con 8 la fila pedía 328 dp y no cabía en el panel derecho de escritorio (304 útiles).
+        HBoxContainer transport = UiFactory.HBox(4, _shuffle, UiFactory.Spacer(), _prev, _play, _next, UiFactory.Spacer(), _repeat);
         transport.Alignment = BoxContainer.AlignmentMode.Center;
 
         // Accesos

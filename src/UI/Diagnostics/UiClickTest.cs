@@ -555,6 +555,20 @@ public partial class UiClickTest : Node
         }
     }
 
+    /// <summary>Ancho mínimo que pide el contenido de una vista: el de su <see cref="MarginContainer"/> raíz.</summary>
+    private static float RootMarginMinWidth(Control view)
+    {
+        foreach (Node child in view.GetChildren())
+        {
+            if (child is MarginContainer margin)
+            {
+                return margin.GetCombinedMinimumSize().X;
+            }
+        }
+
+        return float.MaxValue;
+    }
+
     private static BaseButton? FindButton(Node root, string label)
     {
         foreach (Node child in root.GetChildren())
@@ -819,7 +833,7 @@ public partial class UiClickTest : Node
             Check(await ClickButton("Ajustes"), "apaisado: el riel deja llegar a Ajustes");
             Check(await WaitFor(() => _shell.Navigation.CurrentSection == Section.Settings), "apaisado: se abre Ajustes");
             // ---- Modo coche en móviles apaisados: el botón de pausa entero dentro de la pantalla
-            foreach (Vector2I phone in new[] { new Vector2I(891, 411), new Vector2I(891, 370), new Vector2I(780, 340), new Vector2I(411, 891) })
+            foreach (Vector2I phone in new[] { new Vector2I(891, 411), new Vector2I(891, 370), new Vector2I(780, 340), new Vector2I(411, 891), new Vector2I(360, 780) })
             {
                 window.Size = phone;
                 _shell.ApplyLayout(AppLayout.Car);
@@ -828,6 +842,10 @@ public partial class UiClickTest : Node
                 BaseButton? pause = car is null ? null : FindButton(car, "Reproducir") ?? FindButton(car, "Pausar");
                 bool fits = pause is not null && pause.GetGlobalRect().End.Y <= phone.Y + 0.5f && pause.GetGlobalRect().Position.Y >= 0;
                 Check(fits, $"modo coche {phone.X}×{phone.Y}: el botón de reproducir/pausa se ve entero{(pause is null ? " (no encontrado)" : $" (y={pause.GetGlobalRect().Position.Y:0}–{pause.GetGlobalRect().End.Y:0})")}");
+
+                // 1.1.1: en vertical los botones pedían 544 dp y se salían por la derecha.
+                float carNeeds = car is null ? float.MaxValue : RootMarginMinWidth(car);
+                Check(carNeeds <= phone.X + 0.5f, $"modo coche {phone.X}×{phone.Y}: cabe a lo ancho (necesita {carNeeds:0})");
             }
 
             _shell.ApplyLayout(AppLayout.DesktopMultiPanel);
@@ -961,10 +979,28 @@ public partial class UiClickTest : Node
             // 1.1.0: carpetas, estadísticas, temporizador de apagado y velocidad.
             await CheckFeatures110(ui, window.Size.X);
 
+            // 1.1.1: la letra ocupa el ancho de la página (salía con una letra por renglón).
+            _shell.Navigation.ShowSection(Section.Lyrics);
+            await Frames(10);
+            ScrollContainer? lyricsScroll = _shell.Navigation.Current is LyricsView lyricsPage
+                ? FindFirst<ScrollContainer>(lyricsPage, s => s.GetChildCount() > 0)
+                : null;
+            Control? lyricsContent = lyricsScroll is null ? null : FindFirst<MarginContainer>(lyricsScroll, m => m.GetParent() == lyricsScroll);
+            float lyricsWidth = lyricsContent?.Size.X ?? -1f;
+            float lyricsPageWidth = lyricsScroll?.Size.X ?? float.MaxValue;
+            Check(lyricsWidth >= lyricsPageWidth - 24f, $"letra: el texto ocupa el ancho de la página ({lyricsWidth:0} de {lyricsPageWidth:0})");
+            _shell.Navigation.ShowSection(Section.Library);
+
             window.Size = new Vector2I(1280, 800);
             await Frames(10);
             _shell.ApplyLayout(AppLayout.DesktopMultiPanel);
-            await Frames(5);
+            await Frames(10);
+
+            // 1.1.1: el reproductor del panel derecho cabe en su ancho (pedía 368 dp de 344).
+            NowPlayingView? side = FindFirst<NowPlayingView>(_shell, v => v.Name == "SideNowPlaying" && v.IsVisibleInTree());
+            float sideNeeds = side is null ? float.MaxValue : RootMarginMinWidth(side);
+            Check(side is not null && sideNeeds <= side.Size.X + 0.5f,
+                $"escritorio: el panel derecho cabe a lo ancho{(side is null ? " (no encontrado)" : $" (necesita {sideNeeds:0}, mide {side.Size.X:0})")}");
 
             ui.Playback?.Stop();
             Directory.Delete(extra, recursive: true);

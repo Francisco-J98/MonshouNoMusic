@@ -1,12 +1,34 @@
 # Fase 4 — Interfaz adaptativa, temas y gestos
 
-**Monshou No Music 0.4.0** · Godot 4.8 .NET · C# 14 / .NET 10 · renderer `gl_compatibility`
+**Escrito para la 0.4.0 · revisado para la 1.1.1** · Godot 4.8 .NET · C# 14 / .NET 10 · renderer `gl_compatibility`
 
 Esta fase convierte el motor de las fases 1–3 en una aplicación completa: shell adaptativo con cuatro
 layouts, gestor de temas basado en `Resource` con color dominante de la carátula, lista virtualizada
 Zero-GC, todas las vistas (biblioteca, reproductor, cola, letras, visualizador, ecualizador, playlists,
 editor de metadatos/carátula, ajustes y gestor de carpetas), gestos táctiles, safe area/cutouts y
 rotación inteligente por sensores.
+
+### Estado en la 1.1.1
+
+El diseño sigue vigente y el texto de abajo ya incluye las correcciones. Lo que más ha cambiado desde la 0.4.0:
+
+| Versión | Cambio en la interfaz |
+|---|---|
+| 1.0.2 | `TouchScrollContainer`; la gravedad pasa a ser la señal principal de rotación; riel desplazable en apaisado |
+| 1.0.3 | Barra inferior con 7 secciones a partir de 480 dp de ancho; los chips saltan de línea |
+| 1.0.5 | Modo coche con reloj, tiempos y «A continuación» |
+| 1.0.6 | Tema Estelar (`StarfieldBackground`), `TouchHoverReset`, plantillas de playlist inteligente; acento de la carátula desactivado por defecto |
+| 1.0.8 | Carátulas redondeadas (`rounded_rect.gdshader`), resplandor (`AmbientGlow`) y píldoras (`RoundedPainter`) |
+| 1.0.9 | Editor de playlist inteligente y selector de archivos adaptados a 360 dp |
+| 1.1.0 | Pestaña Carpetas, `StatsView`, temporizador y velocidad (`PlaybackExtras`) |
+| 1.1.1 | Corregidos la vista Letra, el modo coche en vertical y el panel derecho de escritorio |
+
+No hay fallos de interfaz abiertos. Los de la 1.1.0: [`MANUAL_TECNICO.md` §12](MANUAL_TECNICO.md#12-fallos-de-la-110-corregidos-en-la-111). Todas las pantallas:
+[`capturas/`](capturas/README.md).
+
+| Vertical | Apaisado | Escritorio |
+|:---:|:---:|:---:|
+| ![Vertical](capturas/movil_biblioteca_albumes.png) | ![Apaisado](capturas/movil_apaisado_reproductor.png) | ![Escritorio](capturas/escritorio_biblioteca.png) |
 
 ---
 
@@ -17,6 +39,7 @@ scenes/
   Main.tscn                     → MainShell (escena principal)
   Views/*.tscn                  → Library, Playlists, Queue, Lyrics, Visualizer, Equalizer, Settings
   Diagnostics/UiSmokeTest.tscn  → prueba de humo de la UI (nueva)
+  Diagnostics/UiClickTest.tscn  → la app real manejada con clics y toques (1.0.1)
   Diagnostics/BootDiagnostics.tscn → antigua vista de arranque (Fase 1), ya no es la principal
 themes/amoled.tres · slate.tres · light.tres   → AppThemeResource editables desde el inspector
 src/UI/
@@ -25,20 +48,22 @@ src/UI/
   Virtualization/ VirtualList, VirtualListMath (+ KineticScroller)
   Gestures/       GestureMath, SwipeArea
   Controls/       IconPainter, IconButton, ValueSlider, ToggleSwitch, ArtworkView, SpectrumView,
-                  ProgressLine, DialogHost, ToastHost, UiFactory, UiPalette/ThemedControl, NodeLifetime
+                  ProgressLine, DialogHost, ToastHost, UiFactory, UiPalette/ThemedControl, NodeLifetime,
+                  TouchScrollContainer, TouchHoverReset, StarfieldBackground, AmbientGlow, RoundedPainter
   Navigation/     PageView, NavigationController
   Shell/          MainShell, NavBar, TopBar, UiContext, FilePicker, UserMessages
   Data/           TrackListSource, TrackRow, GroupListSource, NowPlayingModel, SettingsCoordinator, SessionStore
   Views/          LibraryView, TrackListPage, PlaylistsView, SmartPlaylistEditorView, NowPlayingView,
                   MiniPlayer, TransportBar, CarModeView, QueueView, LyricsView, VisualizerView,
-                  EqualizerView, SettingsView, MetadataEditorView, ArtworkCropper, PlayerBinding, TrackActions
+                  EqualizerView, SettingsView, MetadataEditorView, ArtworkCropper, PlayerBinding, TrackActions,
+                  StatsView, PlaybackExtras
 ```
 
 Cambios fuera de `src/UI` (mínimos y compatibles):
 
 | Archivo | Cambio |
 |---|---|
-| `Core/Domain/LibraryGroup.cs` | Nuevo: `LibraryGroupKind` (Álbum/Artista/Género) y `LibraryGroup.ToQuery()`. |
+| `Core/Domain/LibraryGroup.cs` | Nuevo: `LibraryGroupKind` (Álbum/Artista/Género y, desde la 1.1.0, Carpeta) y `LibraryGroup.ToQuery()`. |
 | `ILibraryRepository` / `SqliteLibraryRepository` | `GetGroupsAsync(kind, search, ct)`: `GROUP BY … COLLATE NOCASE`, álbumes por (álbum, artista), carátula representativa en la misma consulta, filtro FTS opcional. |
 | `Audio/PlaybackController` | `PlayAt(queueIndex)` para tocar una entrada concreta de la cola. |
 | `App/AppBootstrap` | `Task<bool> LibraryReady`: la UI espera a la base de datos sin bloquear el arranque. |
@@ -102,7 +127,8 @@ Godot sin tocar código; si falta o está corrupto, se usa la paleta compilada (
 | AMOLED | `#000000` | `#0E0E10` | píxeles apagados en OLED (ahorro real) |
 | Pizarra | `#121212` | `#1E1E1E` | oscuro Material |
 | Claro | `#FAFAFA` | `#FFFFFF` | exteriores |
-| Sistema | sigue `DisplayServer.IsDarkMode()` (se re-evalúa al volver de segundo plano) |
+| Estelar (1.0.6) | `#05070F` | `#0C1122` | azul noche con estrellas estáticas. Paleta compilada, sin `.tres` |
+| Sistema | AMOLED o Claro | según el tema | sigue `DisplayServer.IsDarkMode()` (se vuelve a evaluar al volver de segundo plano) |
 
 ### 3.2 `ThemeService`
 
@@ -127,6 +153,9 @@ Godot sin tocar código; si falta o está corrupto, se usa la paleta compilada (
 4. Segunda pasada: media real de los píxeles del cubo ganador (color fiel, no el centro del cubo).
 5. `ColorMath.EnsureContrast` ajusta la luminosidad (manteniendo tono y saturación) hasta **≥ 3:1**
    sobre el fondo activo; el texto sobre el acento se elige con `OnColor` (WCAG).
+
+Desde la 1.0.6 la opción «Acento desde la carátula» viene desactivada (clave `accentFromArtworkOptIn`). Desde la
+1.1.1 se aplica en cuanto se activa.
 
 `ThemeService` pide al caché LRU de la Fase 3 una miniatura de 64 px de la pista actual
 (`ArtworkLoadedEvent`) y extrae el color sin bloquear. Medido: **0,11 ms y 0 bytes** por carátula
@@ -168,7 +197,7 @@ etiquetas de duración — 4,7 KB, una sola vez.)
 | Condición (en dp) | Layout |
 |---|---|
 | Preferencia «Coche» | **Car**: carátula + título gigantes, botones de 88–112 dp, swipe para cambiar de pista |
-| Alto ≥ ancho/1,05 | **Portrait**: barra superior, página, mini-reproductor, navegación inferior (4 secciones) |
+| Alto ≥ ancho/1,05 | **Portrait**: barra superior, página, mini-reproductor, navegación inferior (4 secciones; 7 a partir de 480 dp de ancho) |
 | Ancho ≥ 900 y (desktop o lado corto ≥ 600) | **DesktopMultiPanel**: barra lateral con 7 secciones, página central, panel derecho (Ahora / Cola / Letra) y barra de transporte con volumen |
 | Resto (móvil apaisado) | **Landscape**: rail de iconos + página + mini-reproductor |
 
@@ -179,11 +208,11 @@ izquierda y controles a la derecha en apaisado.
 
 `OrientationController` combina dos fuentes con `OrientationDecider` (puro, testeado):
 
-1. **`DisplayServer.OrientationChanged`** (`DisplayServer.SensorOrientation`): orientación física
-   informada por el sistema.
-2. **`Input.GetGravity()`**: veta decisiones cuando el teléfono está plano (|z| ≥ 0,8 g) o en
-   aceleración brusca (módulo fuera de 0,6–1,4 g, p. ej. baches en el coche) y actúa de respaldo si el
-   sistema no emite eventos (eje dominante ≥ 1,35×; zona muerta diagonal).
+1. **`Input.GetGravity()`** es la señal principal (eje dominante ≥ 1,35×; zona muerta diagonal). No decide nada con el
+   teléfono plano (|z| ≥ 0,8 g) ni en aceleración brusca (módulo fuera de 0,6–1,4 g, p. ej. baches en el coche).
+   Requiere `input_devices/sensors/enable_gravity=true` en `project.godot`.
+2. **`DisplayServer.OrientationChanged`** (`DisplayServer.SensorOrientation`) solo se usa si no hay gravedad: en Android
+   informa de la orientación de la pantalla, no de la física (1.0.2).
 3. **Histéresis temporal** de 0,45 s: la orientación candidata debe mantenerse estable.
 
 Preferencias (Ajustes → Pantalla y rotación): **Automática**, **Vertical** (bloquea con
@@ -225,18 +254,19 @@ llega al umbral. Diagonales ambiguas se ignoran (relación 1,2:1).
 
 | Vista | Funciones |
 |---|---|
-| **Biblioteca** | Búsqueda FTS con debounce (250 ms), pestañas Canciones / Álbumes (rejilla) / Artistas / Géneros / Favoritas, orden (título, artista, álbum, año, añadidas, duración), aleatorio total, progreso del escaneo, estado vacío con acceso a carpetas. |
+| **Biblioteca** | Búsqueda FTS con debounce (250 ms), pestañas Canciones / Álbumes (rejilla) / Artistas / Géneros / Favoritas / Carpetas (1.1.0), orden (título, artista, álbum, añadidas, más reproducidas, reproducidas recientemente, duración, año), aleatorio total, progreso del escaneo, estado vacío con acceso a carpetas. |
 | **Detalle** (álbum, artista, género, playlist) | Cabecera con carátula, Reproducir / Aleatorio / A la cola; en playlists: renombrar, editar reglas, exportar `.m3u8`, eliminar, quitar canciones. |
 | **Menú de canción** | Reproducir a continuación, añadir a la cola, añadir a playlist, ir al álbum/artista, favorito, editar metadatos, renombrar archivo, mover, eliminar (con confirmación y permisos de Android). |
-| **Reproductor completo** | Carátula con swipe, título/artista/álbum, seek, aleatorio/repetir, favorito, accesos a cola, letra, visualizador, ecualizador y modo coche; acento de la carátula. |
+| **Reproductor completo** | Carátula con swipe, título/artista/álbum, seek, aleatorio/repetir, favorito, accesos a cola, letra, visualizador, ecualizador y modo coche; temporizador de apagado y velocidad (1.1.0); resplandor con el color de acento. |
 | **Mini-reproductor / barra de transporte** | Progreso, play/siguiente; en desktop además anterior, aleatorio, repetir, favorito, seek y volumen. |
 | **Cola** | Lista virtualizada, tocar = saltar, menú con subir/bajar/quitar/más opciones, vaciar, ir a la actual. |
 | **Letra** | `.lrc` sincronizada con resaltado y auto-scroll, tocar una línea = saltar a ese tiempo, editor de texto LRC (se guarda con la escritura atómica de la Fase 3). |
 | **Visualizador** | Barras / Espejo / Onda a 60 o 120 FPS (persistido), buffers preasignados (`SpectrumView`), Zero-GC. |
 | **Ecualizador** | 10 sliders verticales bipolares ±12 dB, preamp, activar/desactivar, preajustes del motor (`GodotEqualizer`), restablecer; persistencia con debounce. Cabe en 360 dp de ancho y se desplaza en apaisado. |
-| **Playlists** | Nueva, inteligente (editor de reglas: campo, operador, valor, coincidencia todas/alguna, orden, límite), importar `.m3u8`. |
+| **Playlists** | Nueva, inteligente (editor de reglas: campo, operador, valor, coincidencia todas/alguna, orden, límite; 5 plantillas desde la 1.0.6), importar `.m3u8`. |
+| **Estadísticas** (1.1.0) | Reproducciones, tiempo, canciones distintas y los 10 primeros en canciones, artistas y álbumes, por 7 días, 30 días, 12 meses o todo. |
 | **Editor de metadatos y carátula** | Título, artista, artista del álbum, álbum, género, año, pista/total, disco/total, comentario, letra; carátula: cargar imagen, rotar, voltear, zoom/pan/pinza, restablecer, quitar; guarda con `IMetadataEditor` (atómico, Scoped Storage). |
-| **Ajustes y carpetas** | Tema, 8 acentos + selector libre, acento desde carátula, orientación, gapless, crossfade, ReplayGain, evitar saturación, reanudar al abrir, confirmar borrado; carpetas vigiladas (añadir con diálogo nativo/SAF, activar, quitar, re-escanear), volúmenes detectados, permisos, vaciar caché de carátulas, acerca de. |
+| **Ajustes y carpetas** | Tema, 8 acentos + selector libre, acento desde carátula, orientación, gapless, crossfade, ReplayGain, evitar saturación, reanudar al abrir, velocidad, mantener el tono, retomar pistas largas, temporizador, confirmar borrado; carpetas vigiladas (añadir con diálogo nativo/SAF, activar, quitar, buscar música, reescanear, detener, copiar diagnóstico), volúmenes detectados, permisos, vaciar caché de carátulas, acerca de. |
 
 Todos los mensajes de error de las capas inferiores (`ErrorCode`) se traducen en `UserMessages` y se
 muestran como toast; ninguna excepción llega a la UI.
@@ -271,6 +301,8 @@ muestran como toast; ninguna excepción llega a la UI.
 
 ## 10. Verificación realizada
 
+Tabla de la Fase 4 (0.4.0). En la 1.1.1: 245 pruebas xUnit, `UiSmokeTest` 33/33 y `UiClickTest` 123/123.
+
 | Prueba | Resultado |
 |---|---|
 | `dotnet build` (Debug) y `-c ExportRelease` | 0 errores, 0 advertencias (analizadores .NET activos) |
@@ -278,7 +310,7 @@ muestran como toast; ninguna excepción llega a la UI.
 | `UiSmokeTest` en Godot (headless y con ventana): 4 layouts, 7 secciones, reproductor completo, 3 temas, re-enlace al volver a una sección, lista de 200 000 filas | **24/24 PASS**, 0 B asignados en 600 frames de scroll |
 | Arranque y cierre de la app (`--verbose`) | 0 instancias ni RIDs filtrados |
 | Regresión Fase 2 (`AudioSmokeTest`) y Fase 3 (`MetadataSmokeTest`) | OK |
-| Revisión visual con capturas (Xvfb + OpenGL): vertical 412×892, apaisado 892×412, coche 892×412, escritorio 1280×800 en AMOLED/Pizarra/Claro | ver `docs/capturas/` |
+| Revisión visual con capturas (Xvfb + OpenGL): vertical 412×892, apaisado 892×412, coche 892×412, escritorio 1280×800 en AMOLED/Pizarra/Claro | OK. `docs/capturas/` contiene ahora las de la 1.1.1 |
 
 Errores encontrados y corregidos durante la verificación: barra de navegación que liberaba sus
 elementos al rotar; vista de coche liberada al salir del layout; filas sin re-enlazar al volver a una
@@ -294,10 +326,9 @@ godot --path . res://scenes/Diagnostics/UiSmokeTest.tscn              # además 
 
 ---
 
-## 11. Límites conocidos (para la Fase 5)
+## 11. Límites conocidos
 
 * Las capturas se generaron con llvmpipe; falta medir FPS y batería en dispositivos Android reales
   (gama baja y tablet) — parte del plan de QA de la Fase 5.
-* `UiSmokeTest` no simula toques reales; los gestos se validan con las pruebas puras de `GestureMath`.
-  La Fase 5 añadirá pruebas de entrada sintética.
-* Presets de exportación (`export_presets.cfg`) y firma: Fase 5.
+* Resuelto en la Fase 5: entrada táctil sintética en `UiSmokeTest`, `UiClickTest`, presets de exportación y firma.
+* Corregido en la 1.1.1: [`MANUAL_TECNICO.md` §12](MANUAL_TECNICO.md#12-fallos-de-la-110-corregidos-en-la-111).

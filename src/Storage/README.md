@@ -1,6 +1,7 @@
-# src/Storage — Biblioteca, SQLite, ficheros y playlists (Fases 2–3)
+# src/Storage — Biblioteca, SQLite, ficheros y playlists
 
 - `Database/`: `SqliteLibraryRepository` (WAL, índices, FTS5, paginación sin asignar listas).
+  Esquema v2: historial de escucha y posición de pistas largas.
 - `Scanning/`: `LibraryScanner` (enumerador → `Channel<T>` → lectores → escritor por lotes).
 - `Files/`: `FileOperationService` (borrar/mover/renombrar seguros; la operación física la hace el
   `IPlatformFileGateway` de cada plataforma).

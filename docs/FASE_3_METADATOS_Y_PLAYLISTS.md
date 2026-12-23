@@ -2,6 +2,15 @@
 
 Proyecto: **Monshou No Music** (antes "MusicPlayer"). Godot 4.8 .NET · C# 14 · .NET 10 · `gl_compatibility`.
 
+> **Revisado para la 1.1.1.** El diseño sigue vigente. Cambios posteriores:
+>
+> - Caché de carátulas (1.0.8): se atiende primero lo último pedido, con un máximo de 160 peticiones en espera, y el disco se
+>   limita a 512 MB en escritorio y 192 MB en móvil.
+> - Playlists inteligentes (1.0.6): plantillas en el editor. La interfaz ya no se corta en vertical (1.0.9).
+> - Las cifras de §2 son las de la Fase 3. Las actuales están en [`FASE_5_PRODUCCION.md`](FASE_5_PRODUCCION.md) §1 y §7.
+> - 1.1.1: corregidas la vista Letra y las carátulas de carpeta (`cover.jpg`), que no se mostraban. Ver
+>   [`MANUAL_TECNICO.md` §12](MANUAL_TECNICO.md#12-fallos-de-la-110-corregidos-en-la-111).
+
 ## 0. Cambio de nombre
 
 La app se llama ahora **Monshou No Music**. El cambio es completo, no solo visual:
@@ -211,7 +220,8 @@ TryGet (memoria, 0 asignaciones) ──fallo──▶ Request ──▶ worker: 
 ### 4.3 Carátula en la notificación
 
 `PlaybackController` extrae la carátula de la pista actual en segundo plano y la envía a la sesión
-multimedia (notificación y pantalla de bloqueo de Android), solo si la pista sigue siendo la actual.
+multimedia (notificación y pantalla de bloqueo de Android), solo si la pista sigue siendo la actual. Entre pistas del
+mismo álbum no parpadea (1.0.8).
 
 ## 5. Letras `.lrc` (`LrcLyricsProvider`)
 
@@ -299,9 +309,8 @@ godot --headless --path . res://scenes/Diagnostics/AudioSmokeTest.tscn      # Fa
 - Ogg con varios flujos multiplexados durante las cabeceras y WAV RF64 (> 4 GiB) se rechazan con un
   error claro, sin tocar el fichero.
 - Frames ID3 comprimidos/cifrados/agrupados y etiquetas ID3v2.2 no se conservan al reescribir.
-- Exportar `.m3u8` en Android a carpetas de otras apps requiere un destino escribible (la UI de la
-  Fase 4 ofrecerá el selector del sistema).
-- MPRIS (Linux) aún no publica la carátula (`mpris:artUrl`).
+- Exportar `.m3u8` en Android a carpetas de otras apps requiere un destino escribible.
+- MPRIS (Linux) no publica la carátula (`mpris:artUrl`), tampoco en la 1.1.0.
 
 ## 10. Siguiente fase
 

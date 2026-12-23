@@ -1,6 +1,6 @@
 # FASE 5 — QA, seguridad y builds de producción
 
-**Monshou No Music 1.1.0** · Godot 4.8 .NET (4.8.stable.mono.official.6b1d9928d) · C# 14 / .NET 10 · renderer `gl_compatibility`
+**Monshou No Music 1.1.1** · Godot 4.8 .NET (4.8.stable.mono.official.6b1d9928d) · C# 14 / .NET 10 · renderer `gl_compatibility`
 
 Esta fase cierra el proyecto. Incluye una suite de pruebas sobre el código de producción real y
 fuzzing de todos los parsers de datos externos. También incluye una auditoría de seguridad,
@@ -8,20 +8,28 @@ benchmarks de memoria que hacen fallar el build si un hot-path asigna, presets d
 verificados exportando de verdad las cinco plataformas, y CI. El manual de referencia está en
 [`MANUAL_TECNICO.md`](MANUAL_TECNICO.md).
 
+> **Cómo leer este documento.** Los §4.1 a §4.11 son el diario de cada versión y conservan las cifras de su momento. El
+> resto describe la 1.1.1. Los fallos de la 1.1.0 y su arreglo están en [`MANUAL_TECNICO.md` §12](MANUAL_TECNICO.md#12-fallos-de-la-110-corregidos-en-la-111),
+> y el resumen por versiones, en [`CHANGELOG.md`](../CHANGELOG.md).
+
 ---
 
 ## 1. Resumen de resultados
 
 | Verificación | Resultado |
 |---|---|
-| Pruebas xUnit (unitarias, integración, fuzzing, seguridad) | **244/244** (1.1.0; 230 en la 1.0.9 y la 1.0.8, 223 en la 1.0.7, 222 en la 1.0.6, 221 en la 1.0.5, 220 en la 1.0.2, 216 en la 1.0.0) en Release (~7 s). Más de 30 ejecuciones completas, 10 de ellas con 2 núcleos saturados por otra carga, y 3 tras extraer el ZIP limpio. Una ejecución anterior falló una vez sin poder reproducirse; después se endurecieron las pruebas sensibles al tiempo (§3) |
+| Pruebas xUnit (unitarias, integración, fuzzing, seguridad) | **245/245** (1.1.1; 244 en la 1.1.0, 230 en la 1.0.9 y la 1.0.8, 223 en la 1.0.7, 222 en la 1.0.6, 221 en la 1.0.5, 220 en la 1.0.2, 216 en la 1.0.0) en Release (~7 s). Más de 30 ejecuciones completas, 10 de ellas con 2 núcleos saturados por otra carga, y 3 tras extraer el ZIP limpio. Una ejecución anterior falló una vez sin poder reproducirse; después se endurecieron las pruebas sensibles al tiempo (§3) |
 | Benchmarks Zero-GC (23 hot-paths) | **0 B/op en los 23**, 0 recolecciones gen0; `OK: 0 violaciones Zero-GC` |
-| `UiSmokeTest` en el motor (con ventana y `--headless`) | **32/32**: los 24 de la Fase 4 más 8 nuevos de entrada táctil sintética |
-| `UiClickTest` en el motor (1.0.1–1.0.4): la app real manejada con clics y con el dedo | **80/80** (1.0.4 añade 7 de vertical a 360 dp; 1.0.5, 8 de álbumes; 1.0.6, 20 de toques, altura de páginas, modo coche y playlist inteligente; 1.0.7, 5 de biblioteca vacía y ráfaga de «Siguiente»). Con el código 1.0.0 falla en 8 comprobaciones (§4.1). Sin los arreglos táctiles de la 1.0.2 falla en 2 (§4.2) |
+| `UiSmokeTest` en el motor (con ventana y `--headless`) | **33/33** (1.1.1): los 24 de la Fase 4, los de entrada táctil sintética y los añadidos después |
+| `UiClickTest` en el motor (desde la 1.0.1): la app real manejada con clics y con el dedo | **123/123** (1.1.1; 115 en la 1.1.0, 80 en la 1.0.7, 75 en la 1.0.6, 55 en la 1.0.5, 47 en la 1.0.4, 40 en la 1.0.3 y 35 en la 1.0.1). Con el código 1.0.0 falla en 8 comprobaciones (§4.1). Sin los arreglos táctiles de la 1.0.2 falla en 2 (§4.2) |
 | `AudioSmokeTest` / `MetadataSmokeTest` | OK / OK |
-| Compilación Godot `Debug` y `ExportRelease` | 0 avisos, 0 errores |
-| Exportación real con `export_presets.cfg` | Linux ✔ (ejecutado), Windows ✔, macOS universal ✔, APK ✔, AAB ✔ |
-| Fallos reales encontrados y corregidos en esta fase | **12** (§4, §4.1 y §4.2) |
+| Compilación Godot `Debug` y `ExportRelease` | 0 avisos, 0 errores con `-warnaserror` |
+| Exportación real con `export_presets.cfg` | En la 1.0.0: Linux ✔ (ejecutado), Windows ✔, macOS universal ✔, APK ✔, AAB ✔. Desde entonces solo se entrega el APK |
+| Fallos reales encontrados y corregidos | §4 a §4.11 |
+| Fallos abiertos | Ninguno conocido |
+
+Cifras del 23 de diciembre de 2026 sobre el código de la 1.1.1, en Linux. Los benchmarks de §7 son de la 1.1.0; la 1.1.1
+no toca ningún hot-path y los 23 siguen en 0 B.
 
 ---
 
@@ -46,9 +54,12 @@ export_presets.cfg                  ← Windows Desktop, Linux, macOS, Android A
 .github/workflows/ci.yml            ← pruebas + benchmarks, build Godot + pruebas de humo, exportación en etiquetas
 docs/FASE_5_PRODUCCION.md           ← este documento
 docs/MANUAL_TECNICO.md              ← manual técnico definitivo
+docs/MANUAL_USUARIO.md              ← manual de usuario con capturas
+docs/capturas/                      ← capturas de la 1.1.0 y su índice
+CHANGELOG.md                        ← cambios por versión
 ```
 
-Cambios en el proyecto principal:
+Cambios en el proyecto principal en la 1.0.0:
 
 - `MonshouNoMusic.csproj` pasa a la versión `1.0.0` y excluye `tests/**`, porque Godot.NET.Sdk
   compila todos los `*.cs` del árbol.
@@ -77,11 +88,11 @@ escenas `scenes/Diagnostics/*SmokeTest.tscn`.
 | Área | Pruebas | Qué cubre |
 |---|---:|---|
 | Core | 31 | `RingBuffer` (redondeo a potencia de 2, wraparound, SPSC con 2 M elementos, 0 B); `ValueStringBuilder`; pools; `FixedText256`; `EventChannel` (0 B, desuscripción durante la publicación); `DeferredEventChannel` (concurrente, desbordamiento); `Result`; `ServiceRegistry`; `Logger` (productor 0 B, mensajes formateados); rotación de `FileLogSink` |
-| Utils | 59 | `TimeFormatter`, `DurationLabelCache`, `PathSanitizer` (traversal, nombres reservados de Windows, longitud), `SearchNormalizer`, `TextSanitizer`, vectores FNV-1a, `AudioFormatSniffer`, `AtomicFile`, `PathUtils.IsUnderRoot` (con `..`), `SafeFileProbe`, `AudioMath`, `RateLimiter`, `MonotonicClock` |
-| Audio | 41 | Decodificador FLAC **bit a bit** contra el PCM de la herramienta oficial (8/16/24/32 bits, mono, estéreo y 5.1, tamaños de bloque, sin seektable); seek exacto a la muestra; bucle de decodificación con 0 B; ficheros dañados; CRC8/CRC16; `BitReader`; `LinearResampler` (longitud, DC, continuidad entre bloques, 0 B); `StereoMapper`; `ManagedSource` + `DecodeWorker`; `PlaybackQueue` (repetición, aleatorio, insertar a continuación, mover y quitar, acceso concurrente); `PlaybackController` (anterior/reinicio a 3 s, AudioFocus/ducking/auriculares, comandos multimedia, saltar pistas fallidas, parar tras 10 fallos, gapless y estadísticas) |
+| Utils | 62 | `TimeFormatter`, `DurationLabelCache`, `PathSanitizer` (traversal, nombres reservados de Windows, longitud), `SearchNormalizer`, `TextSanitizer`, vectores FNV-1a, `AudioFormatSniffer`, `AtomicFile`, `PathUtils.IsUnderRoot` (con `..`), `SafeFileProbe`, `AudioMath`, `RateLimiter`, `MonotonicClock` |
+| Audio | 63 | Decodificador FLAC **bit a bit** contra el PCM de la herramienta oficial (8/16/24/32 bits, mono, estéreo y 5.1, tamaños de bloque, sin seektable); seek exacto a la muestra; bucle de decodificación con 0 B; ficheros dañados; CRC8/CRC16; `BitReader`; `LinearResampler` (longitud, DC, continuidad entre bloques, 0 B); `StereoMapper`; `ManagedSource` + `DecodeWorker`; `PlaybackQueue` (repetición, aleatorio, insertar a continuación, mover y quitar, acceso concurrente); `PlaybackController` (anterior/reinicio a 3 s, AudioFocus/ducking/auriculares, comandos multimedia, saltar pistas fallidas, parar tras 10 fallos, gapless y estadísticas); temporizador, velocidad, pistas largas y catálogo de Android Auto (1.1.0) |
 | Metadata | 22 | Lector MP3/Ogg/FLAC/WAV; escritura **en sitio y vía Scoped Storage** en los 4 formatos con relectura; audio FLAC intacto bit a bit tras dos ediciones; carátula; entrada corrupta rechazada y sin tocar; restauración si la sobrescritura no se verifica; **recuperación al arrancar** de una escritura interrumpida (diario + `.bak`); sanitizador; LRC; recorte de carátula |
-| Storage | 22 | Ajustes (ida y vuelta, cuarentena `.corrupt`, valores acotados, UTF-8 inválido, fichero de 5 MB); escáner (incremental, modificado, borrado, SD expulsada, **bucles de symlinks**); FTS5 con entrada maliciosa; agrupaciones; renombrar, mover y borrar; **renombrado que intenta salir de la carpeta**; renombrado solo de mayúsculas en Linux; editor de metadatos con BD, FTS e invalidación de carátulas; letras; playlists manuales e inteligentes; M3U8 export/import; M3U de 16 MB+; 50 000 pistas en < 200 ms; volúmenes de escritorio |
-| UI (lógica pura) | 29 | `ColorMath` (HSL ida y vuelta en 2000 colores, contraste ≥ 3:1 garantizado); paletas WCAG; color dominante (0 B); `LayoutResolver`; `OrientationDecider` (vetos, histéresis, NaN); `VirtualListMath` (incluido 200 M filas); `KineticScroller`; scroll a 0 B; `GestureMath`; `SessionStore`; agrupaciones con 20 000 pistas |
+| Storage | 25 | Ajustes (ida y vuelta, cuarentena `.corrupt`, valores acotados, UTF-8 inválido, fichero de 5 MB); escáner (incremental, modificado, borrado, SD expulsada, **bucles de symlinks**); FTS5 con entrada maliciosa; agrupaciones; renombrar, mover y borrar; **renombrado que intenta salir de la carpeta**; renombrado solo de mayúsculas en Linux; editor de metadatos con BD, FTS e invalidación de carátulas; letras; playlists manuales e inteligentes; M3U8 export/import; M3U de 16 MB+; 50 000 pistas en < 200 ms; volúmenes de escritorio; carpetas, estadísticas por periodo y paso del esquema v1 al v2 (1.1.0); carátula de carpeta (1.1.1) |
+| UI (lógica pura) | 30 | `ColorMath` (HSL ida y vuelta en 2000 colores, contraste ≥ 3:1 garantizado); paletas WCAG; color dominante (0 B); `LayoutResolver`; `OrientationDecider` (vetos, histéresis, NaN); `VirtualListMath` (incluido 200 M filas); `KineticScroller`; scroll a 0 B; `GestureMath`; `SessionStore`; agrupaciones con 20 000 pistas |
 | Security (fuzzing) | 12 | §5 |
 
 Ejecutar:
@@ -345,8 +356,8 @@ Informado al probar la 1.0.5 en un Galaxy S25 Ultra.
   - Azul noche (`#05070F`), superficies índigo apagadas y texto color luz de estrella.
   - Detrás del contenido, un campo de 140 estrellas estático y dos nebulosas difusas por debajo del 5 % de
     opacidad.
-  - Solo se redibuja al cambiar de tamaño; Zero-GC sigue en 0 B. Captura en
-    `docs/capturas/desktop_library_stellar.png`.
+  - Solo se redibuja al cambiar de tamaño; Zero-GC sigue en 0 B. Captura actual en
+    [`docs/capturas/escritorio_tema_estelar.png`](capturas/escritorio_tema_estelar.png).
 - **Modo coche:**
   - Los botones y la barra se escalan por escalones según la altura útil.
   - En un móvil apaisado (unos 411 dp, menos con la barra de navegación) el botón de pausa quedaba
@@ -601,6 +612,19 @@ Cinco funciones nuevas. La base de datos pasa al esquema v2 (solo añade dos tab
 - APK exportado: `versionCode 11`, `versionName 1.1.0`, firmado con `build-keys/debug.keystore` (el mismo de
   las versiones anteriores): se instala encima de la 1.0.9 sin perder la biblioteca ni los ajustes.
 
+### 4.11 Corrección 1.1.1: letra ilegible y cuatro fallos menores
+
+Encontrados al hacer las capturas de la 1.1.0 para la documentación. Ninguna prueba los detectaba: `UiClickTest` medía el
+ancho de las páginas, pero no el del texto de la letra, ni el modo coche en vertical, ni el panel derecho.
+
+- La letra salía con una letra por renglón, el modo coche se cortaba en vertical, el panel derecho de escritorio se cortaba,
+  las carátulas de carpeta no se mostraban y «Acento desde la carátula» tardaba una canción en aplicarse.
+- Causas, arreglos y pruebas, uno por uno: [`MANUAL_TECNICO.md` §12](MANUAL_TECNICO.md#12-fallos-de-la-110-corregidos-en-la-111).
+- Sin cambios en la base de datos, en los ajustes ni en el plugin Android.
+- Pruebas: 245/245 (1 nueva), `UiClickTest` 123/123 (8 nuevas), `UiSmokeTest` 33/33, `AudioSmokeTest` y
+  `MetadataSmokeTest` sin fallos, benchmarks `OK: 0 violaciones Zero-GC`. `dotnet build` en Debug y ExportRelease con `-warnaserror`: 0 avisos.
+- **Sin verificar en un teléfono.**
+
 ## 5. Fuzzing
 
 Es determinista: las semillas son fijas, así que un fallo se reproduce igual en CI. Cada objetivo
@@ -634,7 +658,7 @@ tiene un guardián de tiempo, y un bucle infinito cuenta como fallo.
 | Bucles de enlaces simbólicos | El escáner omite `ReparsePoint` | `Scanner_SurvivesSymlinkLoops` |
 | Volumen expulsado | Una raíz inaccesible no poda la biblioteca | `Scanner_IncrementalModifiedDeletedAndEjectedVolume` |
 | Borrado accidental | Escritorio: papelera del sistema (`OS.MoveToTrash`), sin borrado definitivo salvo opción explícita. Android: consentimiento de MediaStore | Fase 2 + pruebas de servicio |
-| Android: componentes expuestos | `PlaybackService` con `exported=false`. Solo se exporta `MediaButtonReceiver` (obligatorio para botones de auriculares y AVRCP) | `aapt2 dump` del APK exportado (§8.3) |
+| Android: componentes expuestos | Se exportan `MediaButtonReceiver` (botones de auriculares y AVRCP) y, desde la 1.1.0, `PlaybackService`, porque Android Auto tiene que poder conectarse. `isTrustedBrowser` solo acepta como navegadores la propia app, el sistema, las apps preinstaladas y una lista corta; el resto no ve el catálogo | Manifiesto y código del plugin. El filtro no se ha probado en un dispositivo |
 | Android: permisos | `READ_MEDIA_AUDIO` (13+), `READ_EXTERNAL_STORAGE` solo ≤ 32, `WRITE_EXTERNAL_STORAGE` solo ≤ 28, servicio en primer plano `mediaPlayback`, notificaciones. Sin `INTERNET` | ídem |
 | Secretos | Las contraseñas de keystore nunca van en `export_presets.cfg`. Godot las guarda en `.godot/export_credentials.cfg` o se leen de variables de entorno (§8.2) | Revisión del cfg |
 | Datos de usuario en copias de seguridad | `user_data_backup/allow=false` | Preset |
@@ -675,46 +699,46 @@ dotnet run -c Release --project tests/MonshouNoMusic.Benchmarks -- --out informe
 
 Código de salida `1` si **cualquier** operación marcada Zero-GC asigna un solo byte. Lo usa CI.
 
-### 7.1 Resultados (Linux x64, Xeon 2,1 GHz, 4 núcleos, .NET 10.0.16, GC de estación concurrente)
+### 7.1 Resultados (Linux x64, Xeon 2,1 GHz, 4 núcleos, .NET 10.0.16, GC de estación concurrente; 1.1.0, 23 de diciembre de 2026)
 
 | Área | Operación | ns/op | Bytes/op | GC gen0 | Zero-GC |
 |---|---|---:|---:|---:|:---:|
-| Core | RingBuffer<float> escribir+leer 4096 muestras | 701.8 | 0.0 | 0 | ✅ |
-| Core | ValueStringBuilder (stackalloc) texto + int + double | 80.3 | 0.0 | 0 | ✅ |
-| Core | EventChannel.Publish (2 oyentes, struct in) | 47.2 | 0.0 | 0 | ✅ |
-| Core | DeferredEventChannel Enqueue+Dispatch | 127.9 | 0.0 | 0 | ✅ |
-| Core | Logger.Log interpolado (nivel filtrado) | 14.5 | 0.0 | 0 | ✅ |
-| Core | Logger.Log interpolado (encolado al hilo consumidor) | 404.8 | 0.0 | 0 | ✅ |
-| Audio | AudioMath.ApplyGain + Peak (4096, SIMD) | 1974.7 | 0.0 | 0 | ✅ |
-| Audio | LinearResampler 44.1→48 kHz (1024 frames est.) | 18248.0 | 0.0 | 0 | ✅ |
-| Audio | StereoMapper 5.1→estéreo (1024 frames) | 2487.9 | 0.0 | 0 | ✅ |
-| Audio | FlacDecoder.Read 4096 frames (16 bit estéreo) | 121263.4 | 0.0 | 0 | ✅ |
-| Audio | FlacDecoder.SeekToFrame aleatorio + Read | 720694.5 | 0.0 | 0 | ✅ |
-| UI | DominantColorExtractor carátula 256×256 | 83798.7 | 0.0 | 0 | ✅ |
-| UI | VirtualListMath ClampScroll + VisibleRange (50k filas) | 28.7 | 0.0 | 0 | ✅ |
-| UI | KineticScroller.Step (fling + fricción) | 22.1 | 0.0 | 0 | ✅ |
-| UI | OrientationDecider.Update (gravedad + histéresis) | 31.5 | 0.0 | 0 | ✅ |
-| UI | GestureMath.ClassifyRelease | 5.9 | 0.0 | 0 | ✅ |
-| UI | ColorMath.EnsureContrast (acento sobre AMOLED) | 748.7 | 0.0 | 0 | ✅ |
+| Core | RingBuffer<float> escribir+leer 4096 muestras | 683.0 | 0.0 | 0 | ✅ |
+| Core | ValueStringBuilder (stackalloc) texto + int + double | 93.1 | 0.0 | 0 | ✅ |
+| Core | EventChannel.Publish (2 oyentes, struct in) | 39.7 | 0.0 | 0 | ✅ |
+| Core | DeferredEventChannel Enqueue+Dispatch | 92.1 | 0.0 | 0 | ✅ |
+| Core | Logger.Log interpolado (nivel filtrado) | 12.2 | 0.0 | 0 | ✅ |
+| Core | Logger.Log interpolado (encolado al hilo consumidor) | 298.9 | 0.0 | 0 | ✅ |
+| Audio | AudioMath.ApplyGain + Peak (4096, SIMD) | 1275.8 | 0.0 | 0 | ✅ |
+| Audio | LinearResampler 44.1→48 kHz (1024 frames est.) | 13361.2 | 0.0 | 0 | ✅ |
+| Audio | StereoMapper 5.1→estéreo (1024 frames) | 2989.6 | 0.0 | 0 | ✅ |
+| Audio | FlacDecoder.Read 4096 frames (16 bit estéreo) | 125321.1 | 0.0 | 0 | ✅ |
+| Audio | FlacDecoder.SeekToFrame aleatorio + Read | 797183.1 | 0.0 | 0 | ✅ |
+| UI | DominantColorExtractor carátula 256×256 | 78450.3 | 0.0 | 0 | ✅ |
+| UI | VirtualListMath ClampScroll + VisibleRange (50k filas) | 31.0 | 0.0 | 0 | ✅ |
+| UI | KineticScroller.Step (fling + fricción) | 20.4 | 0.0 | 0 | ✅ |
+| UI | OrientationDecider.Update (gravedad + histéresis) | 24.7 | 0.0 | 0 | ✅ |
+| UI | GestureMath.ClassifyRelease | 6.0 | 0.0 | 0 | ✅ |
+| UI | ColorMath.EnsureContrast (acento sobre AMOLED) | 785.8 | 0.0 | 0 | ✅ |
 | UI | DurationLabelCache.Get (etiqueta de progreso) | 10.1 | 0.0 | 0 | ✅ |
 | UI | LyricsDocument.FindLineIndex (400 líneas, binaria) | 16.6 | 0.0 | 0 | ✅ |
-| Utils | SearchNormalizer.Normalize(span) con acentos | 206.7 | 0.0 | 0 | ✅ |
-| Utils | Fnv1a64.Hash ruta de 64 caracteres | 132.4 | 0.0 | 0 | ✅ |
-| Utils | PathSanitizer.TrySanitizeFileName (stackalloc) | 57.7 | 0.0 | 0 | ✅ |
-| Utils | TimeFormatter.Format (span) | 8.6 | 0.0 | 0 | ✅ |
+| Utils | SearchNormalizer.Normalize(span) con acentos | 179.9 | 0.0 | 0 | ✅ |
+| Utils | Fnv1a64.Hash ruta de 64 caracteres | 123.6 | 0.0 | 0 | ✅ |
+| Utils | PathSanitizer.TrySanitizeFileName (stackalloc) | 54.8 | 0.0 | 0 | ✅ |
+| Utils | TimeFormatter.Format (span) | 10.2 | 0.0 | 0 | ✅ |
 
 | Base de datos (SQLite WAL + FTS5, 50 000 pistas) | Tiempo |
 |---|---:|
-| Insertar 50 000 pistas (lotes, WAL) | 3418 ms |
-| Búsqueda FTS5 por prefijo «luna fue» (conteo + página) | 18 ms |
-| Página de 100 a mitad de la lista, orden por artista | 1 ms |
-| Agrupar álbumes (vista Álbumes) | 321 ms |
-| Crear lista inteligente (2 reglas) + estadísticas | 45 ms |
-| Firmas de ficheros para escaneo incremental | 78 ms |
+| Insertar 50 000 pistas (lotes, WAL) | 2697 ms |
+| Búsqueda FTS5 por prefijo «luna fue» (conteo + página) | 19 ms |
+| Página de 100 a mitad de la lista, orden por artista | 2 ms |
+| Agrupar álbumes (vista Álbumes) | 238 ms |
+| Crear lista inteligente (2 reglas) + estadísticas | 44 ms |
+| Firmas de ficheros para escaneo incremental | 80 ms |
 
 Lectura de los números:
 
-- El FLAC se decodifica a unas **770× tiempo real**: 4096 frames son 93 ms de audio y se decodifican en 0,12 ms.
+- El FLAC se decodifica a unas **740× tiempo real**: 4096 frames son 93 ms de audio y se decodifican en 0,13 ms.
 - Un frame de UI a 120 Hz dura 8,3 ms. Scroll, gestos, orientación y etiquetas suman menos de 0,1 µs por frame.
 
 ### 7.2 Notas de metodología (honestas)
@@ -722,9 +746,8 @@ Lectura de los números:
 - **Asignación perezosa del runtime.** La primera vez que el `lock` del logger sufre contención
   con el hilo consumidor, `Monitor` crea su evento de espera: 280 B, una sola vez por proceso. Por
   eso se miden dos rondas y se informa la menor. La segunda ronda da 0 B en todas las operaciones.
-- **`AudioSmokeTest` informa 1 recolección gen0** durante la reproducción de la biblioteca de
-  ejemplo. Coincide exactamente con la build de la Fase 4 sobre la misma biblioteca, así que no es
-  una regresión. La causa es la carga de pistas (≈ 3,7 MB en todos los hilos: lectura de ficheros
+- **`AudioSmokeTest` informa de alguna recolección gen0** durante la reproducción (1 en la 1.0.0 con la biblioteca de
+  ejemplo; 3 en la 1.1.0 con 12 pistas y una ráfaga de saltos). En la 1.0.0 coincidía con la build de la Fase 4 sobre la misma biblioteca. La causa es la carga de pistas (≈ 3,7 MB en todos los hilos: lectura de ficheros
   y creación de streams nativos), que no es un hot-path. El bombeo de audio, el espectro, el
   progreso y el scroll están medidos a 0 B: benchmarks y 600 frames de UI completa en
   `UiSmokeTest`.
@@ -757,7 +780,8 @@ Android solo empaqueta arm64-v8a y x86_64 porque el runtime .NET de Android no t
 ### 8.1 Exportaciones reales realizadas
 
 Con el editor oficial `4.8.stable.mono` en modo headless y las plantillas oficiales
-`4.8.stable.mono`:
+`4.8.stable.mono`. La tabla es de la **1.0.0**; Windows, Linux, macOS y AAB no se han vuelto a exportar.
+El APK de la 1.1.0 ocupa 181 MiB (190 227 995 bytes), con `versionCode 11`.
 
 | Preset | Resultado | Comprobación |
 |---|---|---|
@@ -777,7 +801,8 @@ El APK pesa más que el AAB porque incluye dos ABIs, cada una con su `libgodot_a
   - variables de entorno: `GODOT_ANDROID_KEYSTORE_RELEASE_PATH`, `GODOT_ANDROID_KEYSTORE_RELEASE_USER` y `GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD`.
 
   La exportación de prueba usó un keystore desechable creado en `/tmp` y borrado después.
-- **Android, debug.** Usa el keystore de depuración del editor (`export/android/debug_keystore`).
+- **Android, debug.** Usa el keystore de depuración del editor (`export/android/debug_keystore`). Los APK entregados
+  desde la 1.0.7 usan siempre `build-keys/debug.keystore`, para que cada versión se instale encima de la anterior.
 - **Windows.** Para firmar con Authenticode: `codesign/enable=true` y el certificado en el diálogo.
   La firma necesita `signtool` (Windows) u `osslsigncode` (Linux/macOS).
 - **macOS.** Firma ad-hoc incluida. Para distribuir sin avisos de Gatekeeper:
@@ -823,14 +848,14 @@ con añadirlos a `matrix.os`, pero no se han ejecutado en este entorno.
 
 ## 10. Límites conocidos
 
-- Sin pruebas en hardware real: FPS y batería en Android de gama baja o tablets, y APK instalado en
-  dispositivo. Los binarios de Windows y macOS se generaron pero no se ejecutaron. Esto queda como
+- El entorno de desarrollo no tiene hardware real. La app se ha usado en un Galaxy S25 Ultra (informes de la 1.0.5 y la
+  1.0.6, §4.6 y §4.7), pero quedan sin medir: FPS y batería en Android de gama baja o tablets, y la 1.1.0 en un teléfono. Los binarios de Windows y macOS se generaron pero no se ejecutaron. Esto queda como
   QA manual previo a publicar: checklist en `MANUAL_TECNICO.md` §11.
 - macOS sin notarizar: la primera apertura requiere «Abrir» desde el menú contextual.
 - Heredados de fases anteriores (sin cambios):
   - gapless exacto a la muestra solo entre FLAC de igual frecuencia;
   - teclas multimedia en macOS solo con la ventana enfocada;
-  - MPRIS sin `artUrl`;
+  - MPRIS sin `artUrl` y sin informar de la velocidad (`Rate` siempre es 1);
   - frames ID3 comprimidos o cifrados no se conservan al reescribir.
 
 ---

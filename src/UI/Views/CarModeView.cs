@@ -33,6 +33,7 @@ public sealed partial class CarModeView : Control
     private readonly Label _clock = new() { ThemeTypeVariation = ThemeNames.TitleLabel };
     private readonly SwipeArea _swipe = new() { Vertical = false };
     private BoxContainer? _root;
+    private HBoxContainer? _transport;
     private MarginContainer? _margin;
     private PlayerBinding? _binding;
     private int _nowPlayingVersion = -1;
@@ -87,6 +88,7 @@ public sealed partial class CarModeView : Control
         HBoxContainer header = UiFactory.HBox(12, UiFactory.Label("Modo coche", ThemeNames.SubtitleLabel, ellipsis: false), UiFactory.Spacer(), _clock, exit);
         HBoxContainer transport = UiFactory.HBox(16, _shuffle, _prev, _play, _next, _repeat);
         transport.Alignment = BoxContainer.AlignmentMode.Center;
+        _transport = transport;
         _elapsed.SizeFlagsHorizontal = SizeFlags.ExpandFill;
         _total.SizeFlagsHorizontal = SizeFlags.ExpandFill;
         HBoxContainer times = UiFactory.HBox(0, _elapsed, _total);
@@ -135,8 +137,12 @@ public sealed partial class CarModeView : Control
         // Altura útil para la columna de controles. En un móvil apaisado (p. ej. 411 dp en un S25 Ultra)
         // los tamaños completos no caben y el botón de pausa quedaba cortado: se escalan por escalones.
         float avail = tall ? Size.Y * 0.55f : Size.Y;
-        bool compact = avail < 470f;
-        bool tight = avail < 390f;
+        // En vertical manda también el ancho: los cinco botones a tamaño completo piden 544 dp y un teléfono
+        // tiene entre 360 y 430 (1.1.1). Por debajo de 400 dp se estrechan además los huecos y los márgenes.
+        bool narrow = tall && Size.X < 400f;
+        bool compact = avail < 470f || (tall && Size.X < 552f);
+        bool tight = avail < 390f || (tall && Size.X < 440f);
+        bool shortHeight = avail < 390f;
         float play = tight ? 76f : compact ? 88f : 112f;
         float side = tight ? 60f : compact ? 68f : 88f;
         float extra = tight ? 48f : compact ? 52f : 64f;
@@ -144,9 +150,10 @@ public sealed partial class CarModeView : Control
         _prev.CustomMinimumSize = _next.CustomMinimumSize = new Vector2(side, side);
         _shuffle.CustomMinimumSize = _repeat.CustomMinimumSize = new Vector2(extra, extra);
         _seek.CustomMinimumSize = new Vector2(0, tight ? 40f : compact ? 44f : 56f);
-        _upNext.Visible = !tight;
+        _upNext.Visible = !shortHeight;
+        _transport?.AddThemeConstantOverride(ThemeNames.Separation, narrow ? 8 : 16);
         int vMargin = compact ? 8 : 16;
-        int hMargin = compact ? 20 : 32;
+        int hMargin = narrow ? 12 : compact ? 20 : 32;
         if (_margin is not null)
         {
             _margin.AddThemeConstantOverride(ThemeNames.MarginTop, vMargin);

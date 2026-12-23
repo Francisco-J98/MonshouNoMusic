@@ -86,6 +86,8 @@ public sealed class ThemeService : IThemeService,
     private uint _userAccent;
     private uint _artworkAccent;
     private ArtworkKey _pendingArtwork;
+    private ArtworkKey _trackArtwork;
+    private TrackId _trackId;
     private bool _disposed;
 
     public ThemeService(AppEventHub events, IArtworkCache<ImageTexture>? artworkCache, ThemeMode mode, uint userAccent, bool accentFromArtwork)
@@ -143,8 +145,22 @@ public sealed class ThemeService : IThemeService,
 
     public void SetAccent(uint rgba, bool fromArtwork)
     {
+        bool enabledNow = fromArtwork && !AccentFromArtwork;
         _userAccent = rgba;
         AccentFromArtwork = fromArtwork;
+        if (enabledNow)
+        {
+            // Recién activado: se toma ya el color de la pista que suena, sin esperar al cambio de canción (1.1.1).
+            OnTrackArtwork(_trackArtwork, _trackId);
+            return;
+        }
+
+        if (!fromArtwork)
+        {
+            _pendingArtwork = ArtworkKey.None;
+            _artworkAccent = 0;
+        }
+
         Retarget(animate: true);
     }
 
@@ -156,6 +172,8 @@ public sealed class ThemeService : IThemeService,
     /// <summary>Pista actual cambiada: pide su miniatura o vuelve al acento del usuario.</summary>
     public void OnTrackArtwork(ArtworkKey key, TrackId track)
     {
+        _trackArtwork = key;
+        _trackId = track;
         _pendingArtwork = ArtworkKey.None;
         if (!AccentFromArtwork || _artwork is null || !key.IsValid)
         {

@@ -19,8 +19,6 @@ namespace MonshouNoMusic.Metadata.Reading;
 /// </summary>
 public sealed class BasicMetadataReader : IMetadataReader
 {
-    private static readonly string[] s_folderCoverNames = ["cover", "folder", "front", "album", "albumart"];
-    private static readonly string[] s_folderCoverExtensions = [".jpg", ".jpeg", ".png", ".webp"];
 
     public bool CanRead(AudioFormat format) => format is AudioFormat.Flac or AudioFormat.OggVorbis or AudioFormat.Wav or AudioFormat.Mp3;
 
@@ -285,9 +283,9 @@ public sealed class BasicMetadataReader : IMetadataReader
             return Result<ArtworkData>.Fail(ErrorCode.FileNotFound);
         }
 
-        foreach (string name in s_folderCoverNames)
+        foreach (string name in FolderArtwork.Names)
         {
-            foreach (string extension in s_folderCoverExtensions)
+            foreach (string extension in FolderArtwork.Extensions)
             {
                 string candidate = Path.Join(directory, name + extension);
                 if (!File.Exists(candidate))

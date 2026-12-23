@@ -52,7 +52,11 @@ public sealed partial class LyricsView : PageView, IEventListener<LyricsChangedE
         _lines.AddThemeConstantOverride(ThemeNames.Separation, 14);
         _lines.SizeFlagsHorizontal = SizeFlags.ExpandFill;
         _scroll.SizeFlagsVertical = SizeFlags.ExpandFill;
-        _scroll.AddChild(UiFactory.Margin(_lines, 24, 24, 24, 160));
+        // El margen debe ocupar el ancho del scroll: sin ExpandFill mide su mínimo y, con ajuste de línea,
+        // cada etiqueta quedaba con una letra por renglón (1.1.1).
+        MarginContainer linesMargin = UiFactory.Margin(_lines, 24, 24, 24, 160);
+        linesMargin.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        _scroll.AddChild(linesMargin);
         root.AddChild(_scroll);
         // Ocupa la vista entera y centra el texto con ajuste de línea: anclado al centro sin ancho fijo se
         // salía por los lados con mensajes largos en vertical.

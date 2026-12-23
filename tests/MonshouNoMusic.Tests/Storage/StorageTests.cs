@@ -15,6 +15,7 @@ using MonshouNoMusic.Storage.Playlists;
 using MonshouNoMusic.Storage.Scanning;
 using MonshouNoMusic.Storage.Settings;
 using MonshouNoMusic.Tests.Support;
+using MonshouNoMusic.Utils.IO;
 
 namespace MonshouNoMusic.Tests.Storage;
 
@@ -149,6 +150,39 @@ public sealed class LibraryTests : IAsyncLifetime
         Assert.Equal(0, p5.Value.TracksRemoved);
         Assert.Equal(3, await _repo.CountTracksAsync(TrackQuery.All, default));
         Directory.Move(_music + "_off", _music);
+    }
+
+    [Fact]
+    public async Task Scanner_FolderCoverGivesArtworkToTracksWithoutEmbeddedPicture()
+    {
+        // 1.1.1: una pista sin carátula embebida usa cover.jpg de su carpeta. Antes quedaba sin clave de
+        // carátula y la imagen no se mostraba nunca, aunque el lector sí sabía cargarla.
+        Assert.True((await _scanner.ScanAsync(false, default)).IsSuccess);
+        var ids = new TrackId[16];
+        int count = await _repo.QueryTrackIdsAsync(TrackQuery.All, 0, ids, default);
+        int without = 0;
+        for (int i = 0; i < count; i++)
+        {
+            Track? track = await _repo.GetTrackAsync(ids[i], default);
+            without += track is { Artwork.IsValid: false } ? 1 : 0;
+        }
+
+        Assert.True(without > 0, "la biblioteca de muestra debe tener alguna pista sin carátula embebida");
+
+        File.Copy(Fixtures.Get("cover64.jpg"), P("Album", "cover.jpg"));
+        Assert.True((await _scanner.ScanAsync(true, default)).IsSuccess);
+        var reader = new BasicMetadataReader();
+        for (int i = 0; i < count; i++)
+        {
+            Track? track = await _repo.GetTrackAsync(ids[i], default);
+            Assert.NotNull(track);
+            Assert.True(track.Artwork.IsValid, track.Location.FilePath);
+            Result<ArtworkData> art = reader.ReadArtwork(track.Location.FilePath, default);
+            Assert.True(art.IsSuccess, track.Location.FilePath);
+        }
+
+        Assert.False(FolderArtwork.ExistsIn(P("Oculto", "no-existe")));
+        Assert.False(FolderArtwork.ExistsIn(null));
     }
 
     [Fact]
