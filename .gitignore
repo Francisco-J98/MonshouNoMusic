@@ -1,0 +1,18 @@
+.godot/
+.mono/
+bin/
+# Los AAR del plugin de Android sí se versionan: la exportación los necesita.
+!addons/MonshouNoMusicAndroid/bin/
+obj/
+*.user
+*.suo
+export/
+android/build/
+*.apk
+*.aab
+*.tmp
+build/
+.cxx/
+
+# Python
+__pycache__/

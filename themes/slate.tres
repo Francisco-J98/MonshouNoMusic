@@ -1,0 +1,16 @@
+[gd_resource type="Resource" script_class="AppThemeResource" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://src/UI/Theming/AppThemeResource.cs" id="1_apptheme"]
+
+[resource]
+script = ExtResource("1_apptheme")
+Mode = 1
+Background = Color(0.0706, 0.0706, 0.0706, 1)
+Surface = Color(0.1176, 0.1176, 0.1176, 1)
+SurfaceVariant = Color(0.1647, 0.1647, 0.1647, 1)
+OnBackground = Color(0.9255, 0.9255, 0.9255, 1)
+OnSurfaceMuted = Color(0.6196, 0.6196, 0.6196, 1)
+Divider = Color(1, 1, 1, 0.1216)
+DefaultAccent = Color(0.4863, 0.3608, 1, 1)
+CornerRadius = 12
+BaseFontSize = 16

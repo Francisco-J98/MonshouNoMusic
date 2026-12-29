@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Dominio, contratos, eventos, registro y primitivas sin asignaciones. No depende de nada: ni proyectos ni paquetes. -->
+  <PropertyGroup>
+    <RootNamespace>MonshouNoMusic.Core</RootNamespace>
+  </PropertyGroup>
+</Project>

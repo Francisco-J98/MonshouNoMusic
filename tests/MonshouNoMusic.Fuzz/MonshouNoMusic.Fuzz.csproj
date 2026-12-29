@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Ejecutable de fuzzing (AFL++ con SharpFuzz) y de volcado para las pruebas diferenciales. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>14.0</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <RootNamespace>MonshouNoMusic.Fuzz</RootNamespace>
+    <TieredPGO>false</TieredPGO>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="SharpFuzz" Version="2.3.0" />
+    <ProjectReference Include="../MonshouNoMusic.FuzzTargets/MonshouNoMusic.FuzzTargets.csproj" />
+  </ItemGroup>
+
+</Project>

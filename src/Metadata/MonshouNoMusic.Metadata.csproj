@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Lectura y escritura de etiquetas, letras y matemática del recorte. No conoce SQLite ni Godot. -->
+  <PropertyGroup>
+    <RootNamespace>MonshouNoMusic.Metadata</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Core/MonshouNoMusic.Core.csproj" />
+    <ProjectReference Include="../Utils/MonshouNoMusic.Utils.csproj" />
+  </ItemGroup>
+</Project>

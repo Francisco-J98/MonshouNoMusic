@@ -1,0 +1,9 @@
+[gd_scene load_steps=3 format=3]
+
+[ext_resource type="Script" path="res://src/UI/Diagnostics/UiClickTest.cs" id="1_click"]
+[ext_resource type="PackedScene" path="res://scenes/Main.tscn" id="2_main"]
+
+[node name="UiClickTest" type="Node"]
+script = ExtResource("1_click")
+
+[node name="Main" parent="." instance=ExtResource("2_main")]

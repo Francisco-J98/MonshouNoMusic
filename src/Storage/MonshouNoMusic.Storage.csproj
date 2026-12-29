@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- SQLite, escáner, playlists, ajustes y operaciones de archivo. Única capa que usa Microsoft.Data.Sqlite. -->
+  <PropertyGroup>
+    <RootNamespace>MonshouNoMusic.Storage</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Core/MonshouNoMusic.Core.csproj" />
+    <ProjectReference Include="../Utils/MonshouNoMusic.Utils.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Incluye SQLitePCLRaw.bundle_e_sqlite3 con binarios nativos para win/linux/osx. En Android el binario va
+         en el AAR del plugin: ver MnmDropLinuxSqliteOnAndroid en MonshouNoMusic.csproj. -->
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.16" />
+  </ItemGroup>
+</Project>

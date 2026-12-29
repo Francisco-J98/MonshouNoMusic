@@ -1,0 +1,54 @@
+<Project>
+  <Import Project="../Directory.Build.props" />
+
+  <!--
+    Ajustes comunes de las capas sin Godot: src/Core, src/Utils, src/Storage y src/Metadata. Cada carpeta es
+    un proyecto con Microsoft.NET.Sdk (no Godot.NET.Sdk): GodotSharp no está entre sus referencias, así que
+    usar una API del motor en ellas es un error de compilación. Ver docs/ARQUITECTURA_CAPAS.md.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>14.0</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Deterministic>true</Deterministic>
+    <IsPackable>false</IsPackable>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+    <WarningsAsErrors>$(WarningsAsErrors);nullable</WarningsAsErrors>
+    <AnalysisLevel>latest-recommended</AnalysisLevel>
+    <EnforceCodeStyleInBuild>false</EnforceCodeStyleInBuild>
+    <!-- Debug/ExportDebug/ExportRelease las usa Godot; Release, las pruebas y los benchmarks. -->
+    <Configurations>Debug;Release;ExportDebug;ExportRelease</Configurations>
+  </PropertyGroup>
+
+  <!--
+    bin/ y obj/ van a .godot/mono/temp, como los del proyecto principal: dentro de src/ Godot los vería como
+    recursos (project.assets.json) y acabarían en el .pck exportado.
+  -->
+  <PropertyGroup>
+    <MnmTemp>$(MSBuildThisFileDirectory)../.godot/mono/temp/capas/$(MSBuildProjectName)/</MnmTemp>
+    <BaseIntermediateOutputPath>$(MnmTemp)obj/</BaseIntermediateOutputPath>
+    <BaseOutputPath>$(MnmTemp)bin/</BaseOutputPath>
+  </PropertyGroup>
+
+  <!-- Microsoft.NET.Sdk solo conoce Debug y Release: aquí se completan las dos de exportación de Godot. -->
+  <PropertyGroup Condition=" '$(Configuration)' == 'ExportRelease' ">
+    <Optimize>true</Optimize>
+    <DebugType>none</DebugType>
+    <!-- Los .xml de documentación de las capas no hacen falta en la app exportada. -->
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+  <PropertyGroup Condition=" '$(Configuration)' == 'ExportDebug' ">
+    <Optimize>false</Optimize>
+    <DefineConstants>$(DefineConstants);DEBUG</DefineConstants>
+  </PropertyGroup>
+
+  <!-- Los tipos internos solo se abren a las pruebas y benchmarks, nunca a la aplicación. -->
+  <ItemGroup>
+    <InternalsVisibleTo Include="MonshouNoMusic.Tests" />
+    <InternalsVisibleTo Include="MonshouNoMusic.Benchmarks" />
+    <InternalsVisibleTo Include="MonshouNoMusic.FuzzTargets" />
+  </ItemGroup>
+</Project>

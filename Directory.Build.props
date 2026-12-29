@@ -1,0 +1,9 @@
+<Project>
+  <!--
+    El repositorio usa identificadores SHA-256 y los SDK 10.0.1xx no saben leerlos: la compilación fallaría con
+    "Unsupported repository extension 'objectformat'". Solo se pierde el identificador del commit en el ensamblado.
+  -->
+  <PropertyGroup>
+    <EnableSourceControlManagerQueries>false</EnableSourceControlManagerQueries>
+  </PropertyGroup>
+</Project>

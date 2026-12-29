@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Utilidades reutilizables (rutas, escritura atómica, texto, audio). Solo depende de Core. -->
+  <PropertyGroup>
+    <RootNamespace>MonshouNoMusic.Utils</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Core/MonshouNoMusic.Core.csproj" />
+  </ItemGroup>
+</Project>

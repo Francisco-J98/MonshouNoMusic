@@ -1,0 +1,91 @@
+<Project Sdk="Godot.NET.Sdk/4.8.0">
+
+  <!--
+    Reproductor de música offline — proyecto principal Godot 4.8 (.NET).
+    Compilación: C# 14 sobre .NET 10 LTS, nullable estricto, código unsafe permitido
+    para primitivas Zero-GC (stackalloc / Span / InlineArray).
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>14.0</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <RootNamespace>MonshouNoMusic</RootNamespace>
+    <AssemblyName>MonshouNoMusic</AssemblyName>
+    <Version>1.1.5</Version>
+    <Deterministic>true</Deterministic>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+    <WarningsAsErrors>$(WarningsAsErrors);nullable</WarningsAsErrors>
+    <AnalysisLevel>latest-recommended</AnalysisLevel>
+    <EnforceCodeStyleInBuild>false</EnforceCodeStyleInBuild>
+  </PropertyGroup>
+
+  <!-- Runtime: GC de estación de trabajo concurrente, PGO dinámico (latencia baja en UI/audio). -->
+  <PropertyGroup>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
+    <TieredPGO>true</TieredPGO>
+    <TieredCompilation>true</TieredCompilation>
+  </PropertyGroup>
+
+  <PropertyGroup Condition=" '$(Configuration)' == 'ExportRelease' ">
+    <Optimize>true</Optimize>
+    <DebugType>none</DebugType>
+    <DefineConstants>$(DefineConstants);MP_RELEASE</DefineConstants>
+  </PropertyGroup>
+
+  <!--
+    Capas sin Godot: cada una es su propio proyecto y este (interfaz, audio y plataforma) las referencia.
+    La dependencia va siempre hacia Core; ninguna de ellas puede ver este proyecto ni GodotSharp.
+    Microsoft.Data.Sqlite llega a través de Storage.
+  -->
+  <ItemGroup>
+    <ProjectReference Include="src/Core/MonshouNoMusic.Core.csproj" />
+    <ProjectReference Include="src/Utils/MonshouNoMusic.Utils.csproj" />
+    <ProjectReference Include="src/Storage/MonshouNoMusic.Storage.csproj" />
+    <ProjectReference Include="src/Metadata/MonshouNoMusic.Metadata.csproj" />
+  </ItemGroup>
+
+  <!-- Dependencias NuGet (verificadas en nuget.org). -->
+  <ItemGroup>
+    <!-- D-Bus puro C# para MPRIS (teclas multimedia globales y widgets de reproducción en Linux). -->
+    <PackageReference Include="Tmds.DBus.Protocol" Version="0.95.2" />
+  </ItemGroup>
+
+  <!-- Documentación y artefactos que no forman parte de la compilación. -->
+  <ItemGroup>
+    <!-- Ya compiladas en su proyecto: sin esto cada clase existiría dos veces. -->
+    <Compile Remove="src/Core/**;src/Utils/**;src/Storage/**;src/Metadata/**" />
+    <Compile Remove="docs/**" />
+    <Compile Remove=".godot/**" />
+    <Compile Remove="android-plugin/**" />
+    <!-- Pruebas y benchmarks (Fase 5): proyectos independientes, compilados con dotnet test/run. -->
+    <Compile Remove="tests/**" />
+    <None Remove="tests/**" />
+    <None Remove="android-plugin/**" />
+    <None Include="docs/**/*.md" />
+  </ItemGroup>
+
+  <!--
+    Android: SQLitePCLRaw no publica un binario android-* para .NET puro y el RID android-arm64
+    cae al activo nativo linux-arm64 (glibc, NEEDED libc.so.6), que Godot copiaría al APK
+    pisando el libe_sqlite3.so Bionic del plugin AAR. Se retira de copy-local y de publish.
+  -->
+  <Target Name="MnmDropLinuxSqliteOnAndroid" AfterTargets="ResolvePackageAssets"
+          Condition="$(RuntimeIdentifier.StartsWith('android'))">
+    <ItemGroup>
+      <RuntimeCopyLocalItems Remove="@(RuntimeCopyLocalItems)" Condition="'%(Filename)%(Extension)' == 'libe_sqlite3.so'" />
+      <NativeCopyLocalItems Remove="@(NativeCopyLocalItems)" Condition="'%(Filename)%(Extension)' == 'libe_sqlite3.so'" />
+    </ItemGroup>
+  </Target>
+  <Target Name="MnmDropLinuxSqliteOnAndroidPublish" AfterTargets="ComputeResolvedFilesToPublishList"
+          Condition="$(RuntimeIdentifier.StartsWith('android'))">
+    <ItemGroup>
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)" Condition="'%(Filename)%(Extension)' == 'libe_sqlite3.so'" />
+    </ItemGroup>
+  </Target>
+
+</Project>
